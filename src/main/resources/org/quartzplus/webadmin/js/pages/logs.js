@@ -1,4 +1,4 @@
-import {html, useState} from '../lib.js';
+import {html, useEffect, useState} from '../lib.js';
 import {api} from '../api.js';
 import {useApi} from '../data.js';
 import {formatBytes, formatDuration, formatNumber} from '../format.js';
@@ -51,6 +51,13 @@ function LogList({filters, result, period}) {
             from: span ? new Date(Date.now() - span).toISOString() : undefined
         });
     }, [page, pageSize], {refresh: true});
+
+    // the shown page can end up past the last one, e.g. when old runs are cleaned up: go to the last page there is
+    useEffect(() => {
+        if (data && data.number > 0 && data.number >= data.totalPages) {
+            setPage(Math.max(0, data.totalPages - 1));
+        }
+    }, [data]);
 
     if (!data) {
         return html`<${Pending} error=${error} onRetry=${reload}/>`;

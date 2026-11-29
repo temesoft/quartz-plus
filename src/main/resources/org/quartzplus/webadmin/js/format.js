@@ -35,8 +35,16 @@ export function fromNow(value, now = Date.now()) {
         return '';
     }
     const seconds = (d.getTime() - now) / 1000;
-    const unit = RELATIVE_UNITS.find(([limit]) => Math.abs(seconds) < limit);
+    // the unit is chosen after rounding, so 59.6 seconds reads "1 minute", not "60 seconds"
+    const unit = RELATIVE_UNITS.find(([limit, , size]) => Math.abs(Math.round(seconds / size)) * size < limit);
     return relativeTime.format(Math.round(seconds / unit[2]), unit[1]);
+}
+
+// a time expected to lie ahead, such as a next fire time: once it has passed before the page is refreshed, it reads
+// "now" instead of "x seconds ago"
+export function fromNowAhead(value, now = Date.now()) {
+    const d = toDate(value);
+    return d ? fromNow(Math.max(d.getTime(), now), now) : '';
 }
 
 export function formatNumber(value, fractionDigits = 0) {
@@ -53,11 +61,13 @@ export function formatDuration(ms) {
     if (ms < 1000) {
         return formatNumber(ms) + ' ms';
     }
-    if (ms < 60000) {
-        return formatNumber(ms / 1000, 1) + ' s';
+    // rounded before the unit is chosen, so 59,960 ms reads "1 min 0 s", not "60 s"
+    const tenths = Math.round(ms / 100);
+    if (tenths < 600) {
+        return formatNumber(tenths / 10, 1) + ' s';
     }
-    const minutes = Math.floor(ms / 60000);
-    return minutes + ' min ' + Math.round((ms % 60000) / 1000) + ' s';
+    const seconds = Math.round(ms / 1000);
+    return Math.floor(seconds / 60) + ' min ' + (seconds % 60) + ' s';
 }
 
 export function formatSeconds(seconds) {

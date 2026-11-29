@@ -194,6 +194,52 @@ class InMemoryJobExecutionLogServiceImplTest {
         assertThat(stats.get(1).getStart()).isEqualTo(from.plus(Duration.ofMinutes(10)));
     }
 
+    @Test
+    void testStatsWithSubMillisecondEndCountWholeMillisecondsBeforeIt() {
+        final var service = appContext.getBean(JobExecutionLogService.class);
+        final var group = "InMemorySubMillisecondGroup";
+        final var to = Instant.now().truncatedTo(ChronoUnit.MILLIS).plusNanos(500_000);
+        service.insertJobExecutionLog(log(group, false, 10, to.minusNanos(300_000)));
+        service.insertJobExecutionLog(log(group, true, 10, to.minusNanos(1_300_000)));
+
+        final var stats = service.getJobExecutionStats(to.minus(Duration.ofDays(1)), to, Duration.ofHours(1), group, null);
+
+        assertThat(stats).hasSize(24);
+        assertThat(stats.get(23).getSuccessCount()).isEqualTo(1);
+        assertThat(stats.get(23).getFailureCount()).isZero();
+    }
+
+    @Test
+    void testRunsWithTheSameTimeArePagedWithoutRepeats() {
+        final var service = appContext.getBean(JobExecutionLogService.class);
+        final var group = "InMemorySameTimeGroup";
+        final var finished = Instant.now().minus(Duration.ofMinutes(1));
+        IntStream.range(0, 3).forEach(i -> service.insertJobExecutionLog(log(group, true, i, finished)));
+
+        final var ids = IntStream.range(0, 3)
+                .mapToObj(page -> service.getJobExecutionLogList(1, page, group, null, null, null).getContent().get(0).getId())
+                .toList();
+
+        assertThat(ids).doesNotHaveDuplicates();
+    }
+
+    @Test
+    void testClearRemovesOnlyRunsBeforeTheCutoff() {
+        final var service = appContext.getBean(JobExecutionLogService.class);
+        final var group = "InMemoryClearGroup";
+        final var old = log(group, true, 1, Instant.now().minus(Duration.ofHours(3)));
+        final var recent = log(group, true, 2, Instant.now().minus(Duration.ofMinutes(1)));
+        service.insertJobExecutionLog(old);
+        service.insertJobExecutionLog(recent);
+
+        assertThat(service.clearJobExecutionLog(Instant.now().minus(Duration.ofHours(2)))).isGreaterThanOrEqualTo(1);
+
+        assertThat(service.getJobExecutionLog(old.getId())).isEmpty();
+        assertThat(service.getJobExecutionLog(recent.getId())).isPresent();
+        assertThat(service.getJobExecutionLogList(10, 0, group, null, null, null).getContent())
+                .extracting(JobExecutionLog::getId).containsExactly(recent.getId());
+    }
+
     private static JobExecutionLog log(final String group, final boolean success, final long duration, final Instant finished) {
         return new JobExecutionLog(null, group, "Trigger", "Job", 5, success, success ? "Ok" : "Failed",
                 "instance", "org.example.Job", duration, "", "{}", finished);

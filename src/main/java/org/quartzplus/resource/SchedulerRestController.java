@@ -54,6 +54,7 @@ import java.lang.annotation.Annotation;
 import java.lang.reflect.InvocationTargetException;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -355,6 +356,9 @@ public class SchedulerRestController {
             @RequestParam(value = Constants.PARAMETER_NAME_FROM, required = false) final Instant from,
             @RequestParam(value = Constants.PARAMETER_NAME_TO, required = false) final Instant to
     ) {
+        if (pageSize < 1 || currentPage < 0) {
+            return badRequest("pageSize must be at least 1 and currentPage at least 0");
+        }
         if (isNotBlank(jobExecutionLogId)) {
             final var jobExecutionLog = jobExecutionLogService.getJobExecutionLog(jobExecutionLogId);
             if (jobExecutionLog.isPresent()) {
@@ -367,10 +371,10 @@ public class SchedulerRestController {
                     jobExecutionLogService.getJobExecutionLogList(
                             pageSize,
                             currentPage,
-                            groupName,
-                            jobName,
-                            triggerName,
-                            instanceClass,
+                            blankToNull(groupName),
+                            blankToNull(jobName),
+                            blankToNull(triggerName),
+                            blankToNull(instanceClass),
                             success,
                             from,
                             to
@@ -397,7 +401,7 @@ public class SchedulerRestController {
             return badRequest("limit must be between 1 and " + MAX_TIMELINE_RUNS);
         }
         final var runs = jobExecutionLogService
-                .getJobExecutionLogList(limit, 0, groupName, jobName, null, null, null, start, end)
+                .getJobExecutionLogList(limit, 0, blankToNull(groupName), blankToNull(jobName), null, null, null, start, end)
                 .getContent()
                 .stream()
                 .map(log -> new JobExecutionLog(log.getId(), log.getGroupName(), log.getTriggerName(), log.getJobName(),
@@ -417,17 +421,18 @@ public class SchedulerRestController {
             @RequestParam(value = Constants.PARAMETER_NAME_GROUP_NAME, required = false) final String groupName,
             @RequestParam(value = Constants.PARAMETER_NAME_JOB_NAME, required = false) final String jobName
     ) {
-        final var end = to == null ? Instant.now() : to;
-        final var start = from == null ? end.minus(Duration.ofDays(1)) : from;
+        // statistics are counted in whole milliseconds, like the stored run times
+        final var end = (to == null ? Instant.now() : to).truncatedTo(ChronoUnit.MILLIS);
+        final var start = from == null ? end.minus(Duration.ofDays(1)) : from.truncatedTo(ChronoUnit.MILLIS);
         if (!start.isBefore(end)) {
-            return badRequest("from must be before to");
+            return badRequest("from must be at least one millisecond before to");
         }
         final var range = Duration.between(start, end);
         if (range.compareTo(MAX_STATS_RANGE) > 0) {
             return badRequest("The range may be at most " + MAX_STATS_RANGE.toDays() + " days");
         }
-        if (bucketSeconds < 1) {
-            return badRequest("bucketSeconds must be positive");
+        if (bucketSeconds < 1 || bucketSeconds > MAX_STATS_RANGE.toSeconds()) {
+            return badRequest("bucketSeconds must be between 1 and " + MAX_STATS_RANGE.toSeconds());
         }
         if ((range.toMillis() + bucketSeconds * 1000 - 1) / (bucketSeconds * 1000) > MAX_STATS_BUCKETS) {
             return badRequest("At most " + MAX_STATS_BUCKETS + " buckets: choose a larger bucketSeconds");
@@ -436,8 +441,8 @@ public class SchedulerRestController {
                 start,
                 end,
                 Duration.ofSeconds(bucketSeconds),
-                isNotBlank(groupName) ? groupName : null,
-                isNotBlank(jobName) ? jobName : null
+                blankToNull(groupName),
+                blankToNull(jobName)
         ), OK);
     }
 
@@ -479,6 +484,11 @@ public class SchedulerRestController {
 
     private static ResponseEntity<Map<String, String>> badRequest(final String message) {
         return new ResponseEntity<>(Map.of(MESSAGE, message), BAD_REQUEST);
+    }
+
+    // an empty filter parameter means no filter, as in the built-in in-memory execution log
+    private static String blankToNull(final String value) {
+        return isNotBlank(value) ? value : null;
     }
 
     @RequestMapping(value = NODES_URI, method = GET)

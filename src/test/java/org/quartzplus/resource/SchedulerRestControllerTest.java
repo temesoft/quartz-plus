@@ -37,8 +37,10 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.RequestEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.client.RestTemplate;
 
+import javax.sql.DataSource;
 import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
@@ -433,7 +435,10 @@ class SchedulerRestControllerTest {
                 "from=" + now + "&to=" + now.minusSeconds(60),
                 "from=" + now.minus(Duration.ofDays(40)) + "&to=" + now,
                 "from=" + now.minus(Duration.ofDays(1)) + "&to=" + now + "&bucketSeconds=60",
-                "bucketSeconds=0"
+                "bucketSeconds=0",
+                "bucketSeconds=2678401",
+                "bucketSeconds=9223372036854776",
+                "from=2026-01-01T00:00:00.000100Z&to=2026-01-01T00:00:00.000200Z"
         )) {
             final var response = restTemplate.getForEntity(URL_PREFIX + port + SCHEDULER_URI + "/stats?" + query, Map.class);
             assertThat(response.getStatusCode()).as(query).isEqualTo(BAD_REQUEST);
@@ -472,6 +477,114 @@ class SchedulerRestControllerTest {
         assertThat(restTemplate.getForEntity(URL_PREFIX + port + SCHEDULER_URI
                 + "/trigger/fire-times?count=0&groupName=" + GROUP_NAME + "&triggerName=" + TEST_JOB_TRIGGER, String.class)
                 .getStatusCode()).isEqualTo(BAD_REQUEST);
+    }
+
+    @Test
+    void testExecutionStatsDefaultToTheLast24HoursInHourlyBuckets() {
+        final var buckets = (List<Map<String, Object>>) restTemplate.getForObject(URL_PREFIX + port + SCHEDULER_URI
+                + "/stats", List.class);
+
+        assertThat(buckets).hasSize(24);
+        assertThat(Duration.between(Instant.parse((String) buckets.get(0).get("start")),
+                Instant.parse((String) buckets.get(23).get("end")))).isEqualTo(Duration.ofDays(1));
+    }
+
+    @Test
+    void testExecutionStatsWithSubMillisecondEndCountRunsOfItsLastMillisecond() {
+        final var group = "StatsSubMillisecondGroup";
+        final var end = Instant.now().minus(Duration.ofMinutes(5)).truncatedTo(ChronoUnit.MILLIS);
+        insertLog(group, "StatsJob", true, 10, end.minusMillis(1));
+
+        final var buckets = (List<Map<String, Object>>) restTemplate.getForObject(URL_PREFIX + port + SCHEDULER_URI
+                + "/stats?groupName=" + group + "&to=" + end.plusNanos(500_000), List.class);
+
+        assertThat(buckets).hasSize(24);
+        assertThat(buckets.get(23)).containsEntry("successCount", 1);
+    }
+
+    @Test
+    void testExecutionLogRefusesBadPaging() {
+        for (final var query : List.of("pageSize=0", "pageSize=-5", "currentPage=-1")) {
+            final var response = restTemplate.getForEntity(URL_PREFIX + port + SCHEDULER_URI + "/log?" + query, Map.class);
+            assertThat(response.getStatusCode()).as(query).isEqualTo(BAD_REQUEST);
+            assertThat(response.getBody()).as(query).containsKey("message");
+        }
+    }
+
+    @Test
+    void testExecutionLogPageFarBeyondTheEndIsEmpty() {
+        final var page = (Map<String, Object>) restTemplate.getForObject(URL_PREFIX + port + SCHEDULER_URI
+                + "/log?pageSize=65536&currentPage=65536", Map.class);
+
+        assertThat((List<Object>) page.get("content")).isEmpty();
+        assertThat(page.get("number")).isEqualTo(65536);
+    }
+
+    @Test
+    void testExecutionLogPagesRunsWithTheSameTimeWithoutRepeats() {
+        final var group = "SameTimeTestGroup";
+        final var finished = Instant.now().minus(Duration.ofMinutes(3)).truncatedTo(ChronoUnit.SECONDS);
+        final var inserted = List.of(
+                insertLog(group, "SameTimeJob", true, 1, finished),
+                insertLog(group, "SameTimeJob", true, 2, finished),
+                insertLog(group, "SameTimeJob", true, 3, finished));
+
+        final var ids = new ArrayList<Object>();
+        for (var page = 0; page < 3; page++) {
+            final var response = (Map<String, Object>) restTemplate.getForObject(URL_PREFIX + port + SCHEDULER_URI
+                    + "/log?pageSize=1&currentPage=" + page + "&groupName=" + group, Map.class);
+            ids.add(((List<Map<String, Object>>) response.get("content")).get(0).get("id"));
+        }
+
+        assertThat(ids).containsExactlyInAnyOrderElementsOf(inserted);
+    }
+
+    @Test
+    void testExecutionLogAndTimelineIgnoreBlankFilters() {
+        final var id = insertLog("BlankFilterTestGroup", "BlankFilterJob", true, 5, Instant.now().minus(Duration.ofMinutes(2)));
+
+        final var page = (Map<String, Object>) restTemplate.getForObject(URL_PREFIX + port + SCHEDULER_URI
+                + "/log?groupName=&triggerName=&instanceClass=&jobName=BlankFilterJob", Map.class);
+        final var runs = (List<Map<String, Object>>) restTemplate.getForObject(URL_PREFIX + port + SCHEDULER_URI
+                + "/log/timeline?groupName=&jobName=BlankFilterJob", List.class);
+
+        assertThat(((List<Map<String, Object>>) page.get("content")).stream().map(log -> log.get("id"))).containsExactly(id);
+        assertThat(runs.stream().map(log -> log.get("id"))).containsExactly(id);
+    }
+
+    @Test
+    void testExecutionTimelineRefusesBadRangesAndLimits() {
+        final var now = Instant.now();
+        for (final var query : List.of("from=" + now + "&to=" + now, "from=" + now + "&to=" + now.minusSeconds(1),
+                "limit=1001", "limit=-1")) {
+            final var response = restTemplate.getForEntity(URL_PREFIX + port + SCHEDULER_URI + "/log/timeline?" + query, Map.class);
+            assertThat(response.getStatusCode()).as(query).isEqualTo(BAD_REQUEST);
+            assertThat(response.getBody()).as(query).containsKey("message");
+        }
+    }
+
+    @Test
+    void testNextFireTimesRefusesTooManyAndMissingParameters() {
+        assertThat(restTemplate.getForEntity(URL_PREFIX + port + SCHEDULER_URI
+                + "/trigger/fire-times?count=51&groupName=" + GROUP_NAME + "&triggerName=" + TEST_JOB_TRIGGER, String.class)
+                .getStatusCode()).isEqualTo(BAD_REQUEST);
+        assertThat(restTemplate.getForEntity(URL_PREFIX + port + SCHEDULER_URI
+                + "/trigger/fire-times?groupName=" + GROUP_NAME, String.class)
+                .getStatusCode()).isEqualTo(BAD_REQUEST);
+    }
+
+    @Test
+    void testExecutionLogTableIsIndexedOnCreateTime() {
+        final var jdbcTemplate = new JdbcTemplate(appContext.getBean(DataSource.class));
+
+        final var indexedColumns = jdbcTemplate.queryForList("SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.INDEX_COLUMNS "
+                + "WHERE TABLE_NAME = 'QRTZ_JOB_EXECUTION_LOG' AND INDEX_NAME = 'IDX_QRTZ_JOB_EXEC_LOG_TIME' "
+                + "ORDER BY ORDINAL_POSITION", String.class);
+        final var appliedVersions = jdbcTemplate.queryForList(
+                "SELECT \"version\" FROM \"flyway_quartz_schema_history\" WHERE \"success\" = TRUE", String.class);
+
+        assertThat(indexedColumns).containsExactly("CREATETIME");
+        assertThat(appliedVersions).contains("1.4");
     }
 
     private static String insertLog(final String group, final String job, final boolean success, final long duration,

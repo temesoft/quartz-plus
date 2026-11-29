@@ -1,5 +1,26 @@
 # Changes
 
+### Version 1.0.6 (2026-11-28)
+- Web admin next fire times (Dashboard "Next to fire", trigger list, trigger details) read "now" once the time has passed and the page has not been refreshed yet, instead of "x seconds ago"
+- Web admin auto refresh skips a tick while the previous load of a page is still running; before, an endpoint slower than the refresh interval had every answer dropped and the page stopped updating (or stayed on "Loading…")
+- Web admin shows an error when the API answers with something other than JSON (e.g. a login page after the session expired) instead of breaking the page
+- Web admin reports the same failing refresh once instead of with a new toast every few seconds; "refresh now" reports it again
+- Web admin execution logs go to the last page when the page shown has run empty (e.g. after the cleanup job removed old runs)
+- Web admin "Run now" and "Remove trigger" show a failure inside their dialog, where it can be read (a toast was covered by the dialog's backdrop); the run-now dialog no longer shows the error of an earlier attempt
+- Web admin navigation on narrow screens is hidden from the keyboard and screen readers while it is closed
+- Web admin loads the scheduler's metadata again with every refresh, so a failed first load is retried and the Dashboard's scheduler status stays current
+- Web admin ignores a malformed `%` escape in the page address instead of failing to render
+- Web admin trigger list sorts triggers without a previous or next fire time last in both directions
+- Web admin durations and relative times are rounded before their unit is chosen ("1 min 0 s" instead of "60 s", "in 1 minute" instead of "in 60 seconds")
+- API `GET {api-uri}/stats` counts in whole milliseconds: a `from` or `to` with sub-millisecond digits could make the in-memory execution log fail with `500` (array index out of bounds) or put runs in the wrong bucket, and a range shorter than a millisecond failed with `500` on a database; such a range is now refused with `400`
+- API `GET {api-uri}/stats` refuses a `bucketSeconds` above 31 days with `400` (a huge value overflowed and failed with `500`)
+- API `GET {api-uri}/log` refuses `pageSize` below 1 or `currentPage` below 0 with `400` (was `500`); a page far beyond the end is empty on a database too (the offset overflowed and could return the first page)
+- API `GET {api-uri}/log` and `GET {api-uri}/log/timeline` ignore empty filter parameters (e.g. `groupName=`) with every execution log service; the database-backed log matched them literally and found nothing
+- Execution logs with the same finish time are ordered by id as well, so paging neither repeats nor skips them
+- In-memory execution log reads a single entry and removes old entries under the queue's lock, so a concurrent insert cannot break them
+- Execution log table indexed on `createTime` on MySQL / MariaDB and H2 (new Flyway migration `V1_4__add_job_log_create_time_index.sql`; PostgreSQL has had the index since `V1_3`): statistics, time filters and paging of the execution logs no longer scan the whole table; README "Upgrading to 1.0.6" says what hosts that run the scripts themselves need to do
+- Project version `1.0.6`
+
 ### Version 1.0.5 (2026-11-27)
 - README shows a screenshot of the web admin Dashboard (`docs/images/`), light or dark to match the reader's GitHub theme
 - Web admin UI rewritten: Preact 11 and htm as plain ES modules, no build step; AngularJS, jQuery, Bootstrap 3, Bootswatch, Moment.js, AngularJS-Toaster, Bootstrap Toggle and js-cookie are removed (about 940 KB of vendored files replaced by about 35 KB); same URL, same settings, same page addresses (`#/logs?...`, `#/trigger/<group>/<trigger>`), so links into the UI keep working

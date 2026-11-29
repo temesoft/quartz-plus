@@ -60,4 +60,38 @@ class ExecutionStatsAccumulatorTest {
         assertThatThrownBy(() -> new ExecutionStatsAccumulator(FROM, FROM.plusSeconds(1), Duration.ZERO))
                 .isInstanceOf(IllegalArgumentException.class);
     }
+
+    @Test
+    void testSubMillisecondEndIsTruncatedSoRunsOfItsOwnMillisecondAreLeftOut() {
+        final var to = FROM.plus(Duration.ofDays(1)).plusNanos(500_000);
+        final var accumulator = new ExecutionStatsAccumulator(to.minus(Duration.ofDays(1)), to, Duration.ofHours(1));
+        accumulator.addRun(FROM.plus(Duration.ofDays(1)).plusNanos(200_000), false, 10);
+        accumulator.addRun(FROM.plus(Duration.ofDays(1)).minusNanos(800_000), true, 10);
+
+        final var stats = accumulator.toStats();
+
+        assertThat(stats).hasSize(24);
+        assertThat(stats.get(23).getSuccessCount()).isEqualTo(1);
+        assertThat(stats.get(23).getFailureCount()).isZero();
+        assertThat(stats.get(23).getEnd()).isEqualTo(FROM.plus(Duration.ofDays(1)));
+    }
+
+    @Test
+    void testSubMillisecondStartIsTruncatedSoBucketsStartOnWholeMilliseconds() {
+        final var accumulator = new ExecutionStatsAccumulator(FROM.plusNanos(500_000), FROM.plusSeconds(3), Duration.ofSeconds(1));
+        accumulator.addRun(FROM.plusSeconds(1).plusNanos(200_000), false, 7);
+
+        final var stats = accumulator.toStats();
+
+        assertThat(stats.get(0).getStart()).isEqualTo(FROM);
+        assertThat(stats.get(1).getStart()).isEqualTo(FROM.plusSeconds(1));
+        assertThat(stats.get(0).getFailureCount()).isZero();
+        assertThat(stats.get(1).getFailureCount()).isEqualTo(1);
+    }
+
+    @Test
+    void testRangeWithinOneMillisecondIsRefused() {
+        assertThatThrownBy(() -> new ExecutionStatsAccumulator(FROM.plusNanos(100_000), FROM.plusNanos(200_000), Duration.ofSeconds(1)))
+                .isInstanceOf(IllegalArgumentException.class);
+    }
 }
