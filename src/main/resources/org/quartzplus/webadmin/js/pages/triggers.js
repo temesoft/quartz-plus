@@ -6,20 +6,32 @@ import {useTriggerActions} from '../trigger-actions.js';
 import {Card, Empty, FilterNote, Icon, PageHeader, Pending, StateBadge, Table, Time} from '../ui.js';
 
 const STATE_LABELS = {NORMAL: 'Normal', BLOCKED: 'Blocked', PAUSED: 'Paused', ERROR: 'Error', COMPLETE: 'Complete', NONE: 'None'};
-const time = (value) => value ? new Date(value).getTime() : Infinity;
+const time = (value) => value ? new Date(value).getTime() : null;
 
-// sort keys of the columns; a column without a time sorts after all others
+// sort keys of the columns; a trigger without the time (null) sorts after all others, in either direction
 const COLUMNS = [
     ['group', 'Group', (t) => t.trigger.group.toLowerCase()],
     ['name', 'Trigger', (t) => t.trigger.name.toLowerCase()],
     ['job', 'Job', (t) => (t.trigger.jobName || '').toLowerCase()],
     ['state', 'State', (t) => t.state],
-    ['previous', 'Previous fire', (t) => -time(t.trigger.previousFireTime)],
+    ['previous', 'Previous fire', (t) => {
+        const value = time(t.trigger.previousFireTime);
+        return value === null ? null : -value;
+    }],
     ['next', 'Next fire', (t) => time(t.trigger.nextFireTime)]
 ];
 
 function compare(a, b) {
     return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function compareColumn(key, asc, a, b) {
+    const x = key(a);
+    const y = key(b);
+    if (x === null || y === null) {
+        return (x === null) - (y === null);
+    }
+    return compare(x, y) * (asc ? 1 : -1);
 }
 
 function matches({trigger}, text) {
@@ -56,7 +68,7 @@ export function TriggersPage({query}) {
     const sortBy = COLUMNS.find(([key]) => key === sort.key);
     const rows = data
         .filter((t) => (!state || t.state === state) && matches(t, text))
-        .sort((a, b) => sortBy ? compare(sortBy[2](a), sortBy[2](b)) * (sort.asc ? 1 : -1) : 0);
+        .sort((a, b) => sortBy ? compareColumn(sortBy[2], sort.asc, a, b) : 0);
     const onSort = (key) => setSort({key, asc: sort.key === key ? !sort.asc : true});
 
     return html`${header}
@@ -90,7 +102,7 @@ export function TriggersPage({query}) {
                     <td>${trigger.jobName}</td>
                     <td><${StateBadge} state=${t.state}/></td>
                     <td><${Time} value=${trigger.previousFireTime}/></td>
-                    <td><${Time} value=${trigger.nextFireTime}/></td>
+                    <td><${Time} value=${trigger.nextFireTime} ahead/></td>
                     <td class="row-actions">
                         ${t.state === 'PAUSED'
                             ? html`<button type="button" class="icon-btn" title="Resume" aria-label=${'Resume ' + trigger.name}

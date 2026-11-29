@@ -94,10 +94,12 @@ export function App() {
     const [navOpen, setNavOpen] = useState(false);
     const [info, setInfo] = useState(null);
 
-    // the cluster entry and the version in the navigation; a failure shows on the page that needs the data
+    // the cluster entry and the version in the navigation, and the scheduler's status on the dashboard: loaded again
+    // with every refresh, so a failed first load is retried; a failure keeps the last answer and shows on the page
+    // that needs the data
     useEffect(() => {
         api.get('').then(setInfo, () => undefined);
-    }, []);
+    }, [tick, manual]);
 
     // no polling while the tab is hidden; coming back refreshes at once
     useEffect(() => {

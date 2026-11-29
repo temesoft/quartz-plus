@@ -2,7 +2,7 @@ import {html, useContext, useState} from '../lib.js';
 import {api} from '../api.js';
 import {ChartView} from '../charts.js';
 import {AppContext, useApi} from '../data.js';
-import {formatDateTime, formatDuration, formatNumber, fromNow} from '../format.js';
+import {formatDateTime, formatDuration, formatNumber, fromNow, fromNowAhead} from '../format.js';
 import {href, triggerHref} from '../router.js';
 import {executionsChart, RangeSwitch, RANGES, readRange, statsQuery, storeRange, summarize} from '../stats.js';
 import {Card, Empty, Icon, PageHeader, Pending, useNow} from '../ui.js';
@@ -84,7 +84,7 @@ function NextFires({triggers}) {
                 <a class="strong" href=${triggerHref(trigger.group, trigger.name)}>${trigger.name}</a>
                 <span class="item-sub">${trigger.group} · ${trigger.jobName}</span>
             </div>
-            <span class="item-side" title=${formatDateTime(trigger.nextFireTime)}>${fromNow(trigger.nextFireTime, now)}</span>
+            <span class="item-side" title=${formatDateTime(trigger.nextFireTime)}>${fromNowAhead(trigger.nextFireTime, now)}</span>
         </li>`)}
     </ul>`;
 }

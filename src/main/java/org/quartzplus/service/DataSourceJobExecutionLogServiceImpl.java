@@ -40,7 +40,7 @@ public class DataSourceJobExecutionLogServiceImpl implements JobExecutionLogServ
     private final String tablePrefix;
 
     private static final String SQL_EXEC_LOG_SELECT_PAGED_1 = "JOB_EXECUTION_LOG ";
-    private static final String SQL_EXEC_LOG_SELECT_PAGED_2 = " ORDER BY createTime DESC limit ? offset ?";
+    private static final String SQL_EXEC_LOG_SELECT_PAGED_2 = " ORDER BY createTime DESC, id DESC limit ? offset ?";
     private static final String SQL_EXEC_LOG_SELECT_ENTITY = "JOB_EXECUTION_LOG WHERE id = ?";
     private static final String SQL_EXEC_LOG_INSERT = "JOB_EXECUTION_LOG(id,groupName,triggerName,jobName,priority,success,errorMessage,fireInstanceId,instanceClass,duration,stackTrace,jsonData,createTime) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ";
     private static final String SQL_EXEC_NODES_SELECT = "SCHEDULER_STATE ORDER BY INSTANCE_NAME ASC";
@@ -120,7 +120,7 @@ public class DataSourceJobExecutionLogServiceImpl implements JobExecutionLogServ
                 new SingleColumnRowMapper<>(Integer.class)
         ).get(0);
         conditions.arguments.add(pageSize);
-        conditions.arguments.add(currentPage * pageSize);
+        conditions.arguments.add((long) currentPage * pageSize);
         conditions.types.add(Types.NUMERIC);
         conditions.types.add(Types.NUMERIC);
         final var response = jdbcTemplate.query(

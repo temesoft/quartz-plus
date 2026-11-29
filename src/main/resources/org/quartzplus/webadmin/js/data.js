@@ -36,25 +36,36 @@ export function storeRefreshInterval(seconds) {
 /**
  * Loads data with load() when the component mounts and whenever deps change, and again on "refresh now"; with
  * refresh, also on every automatic refresh. The last data stays shown while a reload runs or after it fails;
- * failures are reported as toasts. Only the answer of the latest load is kept.
+ * failures are reported as toasts, the same failure only once in a row. Only the answer of the latest load is kept,
+ * and an automatic refresh is skipped while a load is still running, so a slow endpoint is not asked again before it
+ * has answered (which would drop every answer).
  */
 export function useApi(load, deps, {refresh = false} = {}) {
     const {tick, manual, reportLoaded} = useContext(AppContext);
     const [state, setState] = useState({data: null, error: null});
     const latest = useRef(0);
+    const pending = useRef(false);
+    const lastError = useRef(null);
     const seen = useRef({tick, manual});
 
     const reload = useCallback(() => {
         const call = ++latest.current;
+        pending.current = true;
         load().then((data) => {
             if (call === latest.current) {
+                pending.current = false;
+                lastError.current = null;
                 setState({data, error: null});
                 reportLoaded();
             }
         }, (error) => {
             if (call === latest.current) {
+                pending.current = false;
                 setState((previous) => ({data: previous.data, error}));
-                toastError(error);
+                if (error.message !== lastError.current) {
+                    toastError(error);
+                }
+                lastError.current = error.message;
             }
         });
     }, deps);
@@ -66,7 +77,10 @@ export function useApi(load, deps, {refresh = false} = {}) {
     useEffect(() => {
         const previous = seen.current;
         seen.current = {tick, manual};
-        if (manual !== previous.manual || (refresh && tick !== previous.tick)) {
+        if (manual !== previous.manual) {
+            lastError.current = null; // "refresh now" reports a failure again
+            reload();
+        } else if (refresh && tick !== previous.tick && !pending.current) {
             reload();
         }
     }, [tick, manual]);

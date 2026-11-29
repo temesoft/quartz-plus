@@ -57,7 +57,10 @@ async function request(method, path, params, body) {
     try {
         return JSON.parse(text);
     } catch (e) {
-        return text;
+        // every endpoint answers JSON: anything else is not the API, e.g. a login page after the session expired
+        throw new ApiError(response.status, response.redirected
+            ? 'The request was redirected away from the API: the session may have expired, reload the page to sign in again'
+            : 'The server did not answer with JSON');
     }
 }
 

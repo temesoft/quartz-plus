@@ -1,6 +1,6 @@
 // Shared building blocks of the pages: icons, badges, cards, dialogs, toasts and paging.
 import {html, useEffect, useRef, useState} from './lib.js';
-import {formatDateTime, fromNow} from './format.js';
+import {formatDateTime, fromNow, fromNowAhead} from './format.js';
 
 const ICON_SPRITE = 'vendor/lucide/icons.svg';
 
@@ -41,13 +41,13 @@ export function ResultBadge({success}) {
     return success ? html`<${Badge} kind="ok">Success<//>` : html`<${Badge} kind="fail">Failure<//>`;
 }
 
-// a point in time, with how long ago or ahead it is underneath
-export function Time({value}) {
+// a point in time, with how long ago or ahead it is underneath; ahead: a time that is due, such as a next fire time
+export function Time({value, ahead}) {
     const text = formatDateTime(value);
     if (!text) {
         return html`<span class="muted">—</span>`;
     }
-    return html`<span class="time"><span class="nowrap">${text}</span><span class="time-rel">${fromNow(value)}</span></span>`;
+    return html`<span class="time"><span class="nowrap">${text}</span><span class="time-rel">${ahead ? fromNowAhead(value) : fromNow(value)}</span></span>`;
 }
 
 export function PageHeader({icon, title, subtitle, badge, children}) {

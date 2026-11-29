@@ -2,11 +2,11 @@ import {html, useState} from '../lib.js';
 import {api} from '../api.js';
 import {ChartView} from '../charts.js';
 import {useApi} from '../data.js';
-import {formatDateTime, formatNumber, fromNow} from '../format.js';
+import {formatDateTime, formatNumber, fromNowAhead} from '../format.js';
 import {href, navigate} from '../router.js';
 import {durationChart, RangeSwitch, RANGES, readRange, statsQuery, storeRange} from '../stats.js';
 import {useTriggerActions} from '../trigger-actions.js';
-import {Card, ConfirmDialog, Empty, Icon, KeyValues, PageHeader, Pending, StateBadge, Time, toast, toastError} from '../ui.js';
+import {Card, ConfirmDialog, Empty, Icon, KeyValues, PageHeader, Pending, StateBadge, Time, toast} from '../ui.js';
 
 const NO_RESTRICTIONS_CALENDAR = 'org.quartzplus.calendar.NoRestrictionsCalendar';
 
@@ -52,7 +52,7 @@ function NextFireTimes({groupName, triggerName, paused}) {
     }
     return html`${paused && html`<p class="small muted">Paused: it fires at these times only once it is resumed.</p>`}
         <ol class="fire-times">${data.map((time) => html`<li key=${time}>
-            <span class="nowrap">${formatDateTime(time)}</span><span class="muted small">${fromNow(time)}</span></li>`)}
+            <span class="nowrap">${formatDateTime(time)}</span><span class="muted small">${fromNowAhead(time)}</span></li>`)}
         </ol>`;
 }
 
@@ -80,6 +80,7 @@ export function TriggerDetailsPage({params}) {
     const {data, error, reload} = useApi(() => api.get('/trigger', {groupName, triggerName}), [], {refresh: true});
     const actions = useTriggerActions(reload);
     const [removing, setRemoving] = useState(null);
+    const [removeError, setRemoveError] = useState(null);
 
     const header = (state, buttons) => html`<${PageHeader} icon="clock" title=${triggerName}
         subtitle=${'Trigger in group ' + groupName} badge=${state && html`<${StateBadge} state=${state}/>`}>${buttons}<//>`;
@@ -92,13 +93,15 @@ export function TriggerDetailsPage({params}) {
 
     const remove = async () => {
         setRemoving('busy');
+        setRemoveError(null);
         try {
             await api.del('/trigger', {groupName: trigger.group, triggerName: trigger.name});
             toast('success', '', 'Trigger "' + trigger.group + '.' + trigger.name + '" is deleted');
             setRemoving(null);
             navigate('#/triggers');
         } catch (e) {
-            toastError(e);
+            // shown in the dialog: a toast would sit behind the modal dialog's backdrop
+            setRemoveError(e.message || String(e));
             setRemoving('confirm');
         }
     };
@@ -108,7 +111,10 @@ export function TriggerDetailsPage({params}) {
             ? html`<button type="button" class="btn btn-primary" disabled=${busy} onClick=${() => actions.resume(trigger)}><${Icon} name="play"/>Resume</button>`
             : html`<button type="button" class="btn" disabled=${busy} onClick=${() => actions.pause(trigger)}><${Icon} name="pause"/>Pause</button>`}
         <button type="button" class="btn" disabled=${busy} onClick=${() => actions.openRun(trigger)}><${Icon} name="zap"/>Run now</button>
-        <button type="button" class="btn btn-danger-ghost" disabled=${busy} onClick=${() => setRemoving('confirm')}><${Icon} name="trash-2"/>Remove</button>`;
+        <button type="button" class="btn btn-danger-ghost" disabled=${busy} onClick=${() => {
+            setRemoveError(null);
+            setRemoving('confirm');
+        }}><${Icon} name="trash-2"/>Remove</button>`;
 
     return html`${header(state, buttons)}
     <div class="grid grid-3">
@@ -145,5 +151,6 @@ export function TriggerDetailsPage({params}) {
         onConfirm=${remove} onClose=${() => setRemoving(null)}>
         <p>Remove trigger <b>${trigger.group}.${trigger.name}</b> from the schedule? Its job stops running on this
             trigger. This cannot be undone here: the trigger comes back only when the application registers it again.</p>
+        ${removeError && html`<p class="field-error" role="alert">${removeError}</p>`}
     <//>`;
 }
