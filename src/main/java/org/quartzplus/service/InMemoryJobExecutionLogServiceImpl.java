@@ -89,7 +89,7 @@ public class InMemoryJobExecutionLogServiceImpl implements JobExecutionLogServic
                 .filter(log -> success == null || success.equals(log.getSuccess()))
                 .filter(log -> from == null || !log.getCreateTime().isBefore(from))
                 .filter(log -> to == null || log.getCreateTime().isBefore(to))
-                .sorted(Comparator.comparing(JobExecutionLog::getCreateTime).reversed())
+                .sorted(Comparator.comparing(JobExecutionLog::getCreateTime).thenComparing(JobExecutionLog::getId).reversed())
                 .toList();
         final var first = Math.min((long) currentPage * pageSize, list.size());
         final var last = Math.min(first + pageSize, list.size());
@@ -128,7 +128,7 @@ public class InMemoryJobExecutionLogServiceImpl implements JobExecutionLogServic
      */
     @Override
     public Optional<JobExecutionLog> getJobExecutionLog(final String jobExecutionLogId) {
-        return EXECUTION_LOGS.stream().filter(log -> log.getId().equals(jobExecutionLogId)).findFirst();
+        return snapshot().stream().filter(log -> log.getId().equals(jobExecutionLogId)).findFirst();
     }
 
     /**
@@ -150,14 +150,11 @@ public class InMemoryJobExecutionLogServiceImpl implements JobExecutionLogServic
      */
     @Override
     public int clearJobExecutionLog(final Instant since) {
-        final var itemsToRemove = EXECUTION_LOGS.stream()
-                .filter(jobExecutionLog -> jobExecutionLog.getCreateTime().isBefore(since))
-                .toList();
-        if (itemsToRemove.isEmpty()) {
-            return 0;
+        synchronized (EXECUTION_LOGS) {
+            final var sizeBefore = EXECUTION_LOGS.size();
+            EXECUTION_LOGS.removeIf(jobExecutionLog -> jobExecutionLog.getCreateTime().isBefore(since));
+            return sizeBefore - EXECUTION_LOGS.size();
         }
-        EXECUTION_LOGS.removeAll(itemsToRemove);
-        return itemsToRemove.size();
     }
 
     /**

@@ -2,6 +2,7 @@ package org.quartzplus.configuration;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import java.time.Duration;
 import java.util.List;
 
 /**
@@ -27,6 +28,42 @@ public class QuartzPlusProperties {
     private String apiUri = "/scheduler";
     private WebAdmin webAdmin = new WebAdmin();
     private Api api = new Api();
+    private ErrorRecovery errorRecovery = new ErrorRecovery();
+
+    /**
+     * Settings for putting back triggers that Quartz has set to its {@code ERROR} state.
+     */
+    public static class ErrorRecovery {
+        private boolean enabled = true;
+        private Duration interval = Duration.ofMinutes(1);
+
+        /**
+         * Whether triggers of jobs registered on this node are reset when they are found in {@code ERROR}: at
+         * registration and then every {@link #getInterval() interval}.
+         *
+         * @return {@code true} if triggers in {@code ERROR} are reset
+         */
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(final boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        /**
+         * How often this node looks for triggers of its own jobs in {@code ERROR}.
+         *
+         * @return the time between two checks
+         */
+        public Duration getInterval() {
+            return interval;
+        }
+
+        public void setInterval(final Duration interval) {
+            this.interval = interval;
+        }
+    }
 
     /**
      * Settings for the QuartzPlus REST API.
@@ -189,5 +226,13 @@ public class QuartzPlusProperties {
 
     public void setWebAdmin(final WebAdmin webAdmin) {
         this.webAdmin = webAdmin;
+    }
+
+    public ErrorRecovery getErrorRecovery() {
+        return errorRecovery;
+    }
+
+    public void setErrorRecovery(final ErrorRecovery errorRecovery) {
+        this.errorRecovery = errorRecovery;
     }
 }

@@ -6,6 +6,7 @@ import org.quartz.JobListener;
 import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
 import org.quartz.Trigger;
+import org.quartz.TriggerKey;
 import org.quartz.spi.JobFactory;
 import org.quartzplus.Job;
 import org.quartzplus.annotation.JobSpec;
@@ -126,4 +127,17 @@ public interface QuartzExecutorService {
             final Map<String, Object> jobDataMap,
             final Map<String, Object> triggerParameterOverrides
     ) throws JobServiceException, SchedulerException, IllegalAccessException, InstantiationException, NoSuchMethodException, InvocationTargetException;
+
+    /**
+     * Puts back the triggers registered through this service that are in Quartz's {@code ERROR} state.
+     * <p>
+     * A trigger goes to {@code ERROR} when a node cannot fire it, for example when a node of a cluster that does not
+     * have the job's class yet acquires its firing during a rolling deploy; such a trigger never fires again on its own.
+     * Only triggers of jobs registered on this node are reset, so their job classes are known to load here; a trigger
+     * of any other job is left as it is. Each reset is logged at {@code WARN}.
+     *
+     * @return the keys of the triggers that were reset, empty if none was in {@code ERROR}
+     * @throws SchedulerException if the scheduler cannot be read or a trigger cannot be reset
+     */
+    List<TriggerKey> resetRegisteredTriggersInError() throws SchedulerException;
 }

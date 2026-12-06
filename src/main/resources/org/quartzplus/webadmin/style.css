@@ -372,6 +372,39 @@ html[data-theme="dark"] .btn-danger {
     color: var(--fail);
 }
 
+.icon-btn.icon-btn-danger,
+.icon-btn.icon-btn-danger:hover {
+    color: var(--fail);
+    border-color: var(--fail);
+    background: var(--fail-soft);
+}
+
+.alert {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 0 14px;
+    padding: 10px 12px;
+    border: 1px solid var(--c);
+    border-radius: var(--radius);
+    background: var(--c-soft);
+    color: var(--text);
+}
+
+.alert > .icon {
+    flex: none;
+    color: var(--c);
+}
+
+.alert > span {
+    flex: 1;
+}
+
+.alert-error {
+    --c: var(--fail);
+    --c-soft: var(--fail-soft);
+}
+
 .icon-btn {
     display: inline-flex;
     align-items: center;
@@ -951,6 +984,11 @@ pre.code.code-nowrap {
     color: var(--text);
 }
 
+.legend .legend-error a {
+    color: var(--fail);
+    font-weight: 700;
+}
+
 .dot {
     width: 10px;
     height: 10px;
@@ -1219,14 +1257,17 @@ pre.code.code-nowrap {
         display: inline-flex;
     }
 
+    /* hidden, not only moved away, so its links are out of the tab order and hidden from screen readers when closed */
     .sidebar {
         transform: translateX(-100%);
-        transition: transform 0.18s ease-out;
+        visibility: hidden;
+        transition: transform 0.18s ease-out, visibility 0.18s;
         box-shadow: var(--shadow-lg);
     }
 
     .nav-open .sidebar {
         transform: none;
+        visibility: visible;
     }
 
     .nav-open .nav-backdrop {

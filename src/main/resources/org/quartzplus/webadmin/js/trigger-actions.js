@@ -1,4 +1,4 @@
-// Pause, resume and run-now for a trigger, shared by the trigger list and the trigger details page.
+// Pause, resume, reset (from ERROR) and run-now for a trigger, shared by the trigger list and the trigger details page.
 import {html, useEffect, useRef, useState} from './lib.js';
 import {api} from './api.js';
 import {Dialog, Icon, KeyValues, toast, toastError} from './ui.js';
@@ -6,13 +6,15 @@ import {Dialog, Icon, KeyValues, toast, toastError} from './ui.js';
 const keyOf = (trigger) => trigger.group + '.' + trigger.name;
 const keyParams = (trigger) => ({groupName: trigger.group, triggerName: trigger.name});
 
-// the job data is sent as a JSON object, merged into the job's own data for this run only
-function ExecuteDialog({trigger, busy, onRun, onClose}) {
+// the job data is sent as a JSON object, merged into the job's own data for this run only; error: why the last
+// attempt failed, shown in the dialog since a toast would sit behind the modal dialog's backdrop
+function ExecuteDialog({trigger, busy, error, onRun, onClose}) {
     const [text, setText] = useState('{}');
     const [problem, setProblem] = useState(null);
     const textarea = useRef(null);
-    // selected on opening, so typing replaces the data of the last run
+    // selected on opening, so typing replaces the data of the last run; a problem of an earlier opening is gone
     useEffect(() => {
+        setProblem(null);
         if (trigger && textarea.current) {
             textarea.current.select();
         }
@@ -41,7 +43,7 @@ function ExecuteDialog({trigger, busy, onRun, onClose}) {
             <textarea class="mono" rows="6" spellcheck="false" value=${text} autofocus ref=${textarea}
                 onInput=${(e) => setText(e.currentTarget.value)}></textarea>
         </label>
-        ${problem && html`<p class="field-error">${problem}</p>`}
+        ${(problem || error) && html`<p class="field-error" role="alert">${problem || error}</p>`}
     <//>`;
 }
 
@@ -52,8 +54,9 @@ function ExecuteDialog({trigger, busy, onRun, onClose}) {
 export function useTriggerActions(onDone) {
     const [busyKey, setBusyKey] = useState(null);
     const [runFor, setRunFor] = useState(null);
+    const [runError, setRunError] = useState(null);
 
-    const act = async (trigger, call, message) => {
+    const act = async (trigger, call, message, onError = toastError) => {
         setBusyKey(keyOf(trigger));
         try {
             await call();
@@ -61,7 +64,7 @@ export function useTriggerActions(onDone) {
             onDone();
             return true;
         } catch (e) {
-            toastError(e);
+            onError(e);
             return false;
         } finally {
             setBusyKey(null);
@@ -72,20 +75,29 @@ export function useTriggerActions(onDone) {
         'Trigger "' + keyOf(trigger) + '" is paused');
     const resume = (trigger) => act(trigger, () => api.post('/trigger/resume', keyParams(trigger)),
         'Trigger "' + keyOf(trigger) + '" is resumed');
+    const reset = (trigger) => act(trigger, () => api.post('/trigger/reset', keyParams(trigger)),
+        'Trigger "' + keyOf(trigger) + '" is reset and fires again');
     const run = async (trigger, jobData) => {
+        setRunError(null);
         const done = await act(trigger, () => api.post('/trigger/execute', {...keyParams(trigger), jobName: trigger.jobName}, jobData),
-            'Job "' + trigger.group + '.' + trigger.jobName + '" was sent for immediate execution');
+            'Job "' + trigger.group + '.' + trigger.jobName + '" was sent for immediate execution',
+            (e) => setRunError(e.message || String(e)));
         if (done) {
             setRunFor(null);
         }
+    };
+    const openRun = (trigger) => {
+        setRunError(null);
+        setRunFor(trigger);
     };
 
     return {
         busy: (trigger) => busyKey === keyOf(trigger),
         pause,
         resume,
-        openRun: setRunFor,
-        dialog: html`<${ExecuteDialog} trigger=${runFor} busy=${runFor && busyKey === keyOf(runFor)} onRun=${run}
-            onClose=${() => setRunFor(null)}/>`
+        reset,
+        openRun,
+        dialog: html`<${ExecuteDialog} trigger=${runFor} busy=${runFor && busyKey === keyOf(runFor)} error=${runError}
+            onRun=${run} onClose=${() => setRunFor(null)}/>`
     };
 }

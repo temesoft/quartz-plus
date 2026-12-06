@@ -35,7 +35,9 @@ class QuartzPlusSchedulerHealthIndicatorTest {
                 .containsKeys("version")
                 .contains(new AbstractMap.SimpleEntry<>("clustered", true))
                 .contains(new AbstractMap.SimpleEntry<>("shutdown", false))
-                .contains(new AbstractMap.SimpleEntry<>("standby", false));
+                .contains(new AbstractMap.SimpleEntry<>("standby", false))
+                .contains(new AbstractMap.SimpleEntry<>("errorTriggers", 0))
+                .doesNotContainKey("errorTriggerNames");
 
     }
 

@@ -88,14 +88,14 @@ without boilerplate.
 <dependency>
     <groupId>io.github.temesoft</groupId>
     <artifactId>quartz-plus</artifactId>
-    <version>1.0.5</version>
+    <version>1.0.6</version>
 </dependency>
 ```
 
 ### Gradle installation
 
 ```gradle
-testImplementation 'io.github.temesoft:quartz-plus:1.0.5'
+testImplementation 'io.github.temesoft:quartz-plus:1.0.6'
 ```
 
 
@@ -608,6 +608,27 @@ These integrate with any Micrometer-compatible backend (Prometheus, Datadog, Clo
 
 If no `MeterRegistry` bean is found, a `SimpleMeterRegistry` is created automatically.
 
+A gauge counts the scheduler's triggers per state, so a host can alert on a trigger stuck in `ERROR`
+(`jobs_triggers{state="error"} > 0`):
+
+```
+jobs.triggers{state=normal|paused|blocked|error|complete}   (Gauge)
+```
+
+The counts are read from the scheduler when the gauge is scraped (or the health endpoint is called), and kept for 10
+seconds: at most once every 10 seconds, whatever the number of scrapes, quartz-plus reads the job store with one query
+per trigger group plus one query per trigger.
+
+### Health and actuator endpoint
+
+quartz-plus contributes the `quartzPlusScheduler` health indicator: `UP` while the scheduler is started, with its
+version, cluster and standby status, and `errorTriggers`, the number of triggers in `ERROR`, plus their names
+(`errorTriggerNames`, at most 10) when there are any. A trigger in `ERROR` does not change the status, so a stuck
+trigger does not take the application out of a load balancer.
+
+The actuator endpoint `quartzplus` (`/actuator/quartzplus`) returns the scheduler's metadata, the registered job
+classes and the UI and API addresses. Expose it with `management.endpoints.web.exposure.include=quartzplus`.
+
 **Prometheus example scrape output:**
 
 ```
@@ -656,12 +677,12 @@ The calendar class must implement `org.quartz.Calendar` and have a no-arg constr
 
 A built-in single-page administration interface is available at `/scheduler/admin` (default). It provides:
 
-- **Dashboard** (the start page) - triggers by state, runs, success rate and mean duration over the last hour, 24
+- **Dashboard** (the start page) - triggers by state (with a warning when a trigger is in `ERROR`), runs, success rate and mean duration over the last hour, 24
   hours or 7 days, a chart of successful and failed runs, the latest failures, the triggers that fire next, and the
   cluster's nodes
 - **Scheduler info** - metadata, instance ID, cluster status, registered job classes
 - **Triggers** - all triggers with state and previous/next fire times; search, filter by state, sort, and pause,
-  resume or run a trigger from the list. A trigger's page shows its schedule (a cron expression also in words), its
+  resume, reset (from `ERROR`) or run a trigger from the list. A trigger's page shows its schedule (a cron expression also in words), its
   next five fire times, the duration of its job over time, and removes the trigger after a confirmation
 - **Job classes** - jobs with their classes and descriptions
 - **Execution logs** - paginated execution history, filtered by result and time on the server, with duration, message,
@@ -726,6 +747,7 @@ for auto-generated API documentation.
 | `POST`   | `/scheduler/trigger/execute`    | Immediately fire a job with optional JSON body                                       |
 | `POST`   | `/scheduler/trigger/pause`      | Pause a trigger (`?groupName=&triggerName=`)                                         |
 | `POST`   | `/scheduler/trigger/resume`     | Resume a paused trigger (`?groupName=&triggerName=`)                                 |
+| `POST`   | `/scheduler/trigger/reset`      | Put back a trigger in `ERROR` so it fires again (`?groupName=&triggerName=`)         |
 | `GET`    | `/scheduler/log`                | Paginated execution log (`?pageSize=&currentPage=&groupName=&jobName=&triggerName=`) |
 | `GET`    | `/scheduler/log/timeline`       | Latest runs in a time window, without job data and output                            |
 | `GET`    | `/scheduler/stats`              | Runs added up per time bucket (`?from=&to=&bucketSeconds=&groupName=&jobName=`)      |
@@ -839,7 +861,7 @@ Replace `anyRequest().permitAll()` and `httpBasic(...)` with the host's own rule
 
 With Spring Security's default CSRF protection on, the UI needs nothing else: when Spring Security is on the class path
 and the request carries a CSRF token, `index.html` is served with Spring Security's `_csrf` and `_csrf_header` meta
-tags, and the UI sends that token with every request that changes something (pause, resume, run now, remove trigger).
+tags, and the UI sends that token with every request that changes something (pause, resume, reset, run now, remove trigger).
 A host that authenticates these paths with a header only (no session or cookie) can leave CSRF off for them, for
 example `http.csrf(csrf -> csrf.ignoringRequestMatchers(apiUri + "/**"))`.
 
@@ -876,6 +898,20 @@ quartz-plus:
 The Flyway migration runs in its own history table (`flyway_quartz_schema_history`) separate from your application's
 Flyway history table, so the two do not interfere.
 
+The scripts only create tables: when a Quartz table already exists in a schema without the quartz-plus history table
+(for example tables created by hand or by another Quartz setup), the migration stops with "table already exists" instead
+of replacing it. Keep such tables by setting `quartz-plus.db-migration: false`, or remove them first.
+
+On MySQL / MariaDB the tables are created with `utf8mb4`. Version 1.0.6 changed `V1_2` and `V1_3` (no `DROP TABLE`, no
+deprecated MySQL syntax; the tables are the same), so a database migrated by an earlier version has other checksums for
+them in `flyway_quartz_schema_history`: quartz-plus updates those two checksums at start-up (logged at INFO), and any
+other validation problem still stops the start-up. Tables created by an earlier version keep the `utf8` (`utf8mb3`)
+character set; to convert them, which rebuilds each table:
+
+```sql
+ALTER TABLE QRTZ_JOB_DETAILS CONVERT TO CHARACTER SET utf8mb4;   -- likewise for every QRTZ_ table
+```
+
 To use your own table prefix for Quartz and the execution log tables:
 
 ```yaml
@@ -903,6 +939,8 @@ spring:
 | `quartz-plus.web-admin.enabled`                    | `boolean`      | `true`                           | Enable or disable the web administration UI.                                                                                         |
 | `quartz-plus.web-admin.uri`                        | `String`       | `/scheduler/admin`               | URI where the web administration UI is served.                                                                                       |
 | `quartz-plus.web-admin.security-headers`           | `boolean`      | `true`                           | Add `X-Content-Type-Options`, `X-Frame-Options` and `Content-Security-Policy` to the UI's responses. Turn off if the host sets them. |
+| `quartz-plus.error-recovery.enabled`               | `boolean`      | `true`                           | Reset triggers of this node's jobs that Quartz has set to `ERROR`, at registration and every `interval`.                             |
+| `quartz-plus.error-recovery.interval`              | `Duration`     | `1m`                             | How often this node looks for triggers of its own jobs in `ERROR`.                                                                   |
 | `quartz-plus.job-execution-log.type`               | `enum`         | `DataSource`                     | Log storage strategy: `DataSource` (persisted to DB) or `InMemory` (volatile, bounded list).                                         |
 | `quartz-plus.job-execution-log.in-memory-max-size` | `int`          | `1000`                           | Maximum number of log entries retained when using the `InMemory` storage type. Oldest entries are evicted when the limit is reached. |
 
@@ -1001,6 +1039,35 @@ org:
 
 All nodes in the cluster must share the same database and use the same `instanceName`. The `AUTO` instanceId generates a
 unique ID per node.
+
+### Rolling deploys
+
+During a rolling deploy that adds a job, the old nodes keep running on the same Quartz tables. When an old node acquires
+a firing of the new job, it cannot load the job's class (`ClassNotFoundException`) and Quartz sets the trigger to
+`ERROR`. A trigger in `ERROR` never fires again on its own, and the old node can do this again after the new node has
+started.
+
+quartz-plus puts such triggers back (`Scheduler.resetTriggerFromErrorState`), but only those of jobs the node
+registered itself, whose classes it can load:
+
+- at registration, when a job's trigger is found in `ERROR`;
+- every `quartz-plus.error-recovery.interval` (1 minute by default), on its own thread, not as a Quartz job, so it does
+  not depend on the scheduler it repairs. It skips a scheduler that is not started, in standby or shut down.
+
+Each reset is logged at `WARN`. Triggers of other jobs (of another application on the same tables, or of a job whose
+class is gone) are never touched: they would only go back to `ERROR`. After a reset, Quartz picks the trigger up on its
+next look for triggers to fire, within `org.quartz.scheduler.idleWaitTime` (30 seconds by default).
+
+```yaml
+quartz-plus:
+  error-recovery:
+    enabled: true   # default: true
+    interval: 1m    # default: 1m
+```
+
+While a trigger is stuck, the `jobs.triggers{state="error"}` gauge, the `errorTriggers` health detail and the web admin
+(Dashboard warning, `ERROR` badge, **Reset** button on the trigger) show it; `POST {api-uri}/trigger/reset` puts it back
+by hand.
 
 ---
 

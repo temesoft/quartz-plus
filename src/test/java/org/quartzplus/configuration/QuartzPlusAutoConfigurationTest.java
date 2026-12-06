@@ -7,7 +7,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.quartz.Calendar;
 import org.quartz.CronTrigger;
+import org.quartz.JobBuilder;
 import org.quartz.JobExecutionContext;
+import org.quartz.JobKey;
 import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
 import org.quartz.SimpleTrigger;
@@ -38,7 +40,9 @@ import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
+import org.springframework.jdbc.core.JdbcTemplate;
 
+import javax.sql.DataSource;
 import java.lang.reflect.InvocationTargetException;
 import java.time.Duration;
 import java.time.Instant;
@@ -71,6 +75,10 @@ class QuartzPlusAutoConfigurationTest {
     private static final String FAILING_JOB_ON_ERROR_REPEAT_NAME = "QuartzClusteredConfigurationTest_FailingTestJobOnErrorRepeat";
     private static final String FAILING_JOB_TRIGGER = "QuartzClusteredConfigurationTest_FailingTestJobTrigger";
     private static final String FAILING_JOB_NAME = "QuartzClusteredConfigurationTest_FailingTestJob";
+    private static final String JOB_WITHOUT_TRIGGER_TRIGGER = "QuartzClusteredConfigurationTest_JobWithoutTriggerTrigger";
+    private static final String JOB_WITHOUT_TRIGGER_NAME = "QuartzClusteredConfigurationTest_JobWithoutTrigger";
+    private static final String JOB_IN_ERROR_TRIGGER = "QuartzClusteredConfigurationTest_JobInErrorTrigger";
+    private static final String JOB_IN_ERROR_NAME = "QuartzClusteredConfigurationTest_JobInError";
     private static final String TIME_ZONE = "America/Los_Angeles";
     private static final String CRON_EXPRESSION_ORIGINAL = "0/1 * * * * ?";
     private static final String CRON_EXPRESSION_RESET = "0/2 * * * * ?";
@@ -176,6 +184,41 @@ class QuartzPlusAutoConfigurationTest {
         isTrue(triggerCron.getCronExpression().equals(CRON_EXPRESSION_ORIGINAL), "The trigger should have not been reset; CronExpression should be = " + CRON_EXPRESSION_ORIGINAL);
     }
 
+    @Test
+    void testRegisterJobClass_JobStoredWithoutItsTrigger_IsReplacedAndScheduled() throws JobServiceException, SchedulerException, InstantiationException, IllegalAccessException, InvocationTargetException, NoSuchMethodException {
+        final var jobKey = new JobKey(JOB_WITHOUT_TRIGGER_NAME, GROUP_NAME);
+        scheduler.addJob(JobBuilder.newJob(TestJobWithoutTrigger.class).withIdentity(jobKey).storeDurably(false).build(),
+                false, true);
+        assertThat(scheduler.getTriggersOfJob(jobKey)).isEmpty();
+
+        final var result = quartzExecutorService.registerJobClass(scheduler, TestJobWithoutTrigger.class,
+                TestJobWithoutTrigger.class.getAnnotation(JobSpec.class));
+
+        assertThat(result.isRegistered()).isTrue();
+        assertThat(scheduler.getTriggersOfJob(jobKey)).extracting(Trigger::getKey)
+                .containsExactly(new TriggerKey(JOB_WITHOUT_TRIGGER_TRIGGER, GROUP_NAME));
+        assertThat(scheduler.getTriggerState(new TriggerKey(JOB_WITHOUT_TRIGGER_TRIGGER, GROUP_NAME)))
+                .isEqualTo(Trigger.TriggerState.PAUSED);
+    }
+
+    @Test
+    void testRegisterJobClass_TriggerFoundInError_IsResetToNormal() throws JobServiceException, SchedulerException, InstantiationException, IllegalAccessException, InvocationTargetException, NoSuchMethodException {
+        final var triggerKey = new TriggerKey(JOB_IN_ERROR_TRIGGER, GROUP_NAME);
+        quartzExecutorService.registerJobClass(scheduler, TestJobInError.class, TestJobInError.class.getAnnotation(JobSpec.class));
+        new JdbcTemplate(appContext.getBean(DataSource.class)).update(
+                "UPDATE QRTZ_TRIGGERS SET TRIGGER_STATE = 'ERROR' WHERE TRIGGER_NAME = ? AND TRIGGER_GROUP = ?",
+                JOB_IN_ERROR_TRIGGER, GROUP_NAME);
+        assertThat(scheduler.getTriggerState(triggerKey)).isEqualTo(Trigger.TriggerState.ERROR);
+
+        final var result = quartzExecutorService.registerJobClass(scheduler, TestJobInError.class,
+                TestJobInError.class.getAnnotation(JobSpec.class));
+
+        assertThat(result.isAlreadyExist()).isTrue();
+        assertThat(result.getMessage()).contains("current state: NORMAL");
+        assertThat(scheduler.getTriggerState(triggerKey)).isEqualTo(Trigger.TriggerState.NORMAL);
+        scheduler.deleteJob(new JobKey(JOB_IN_ERROR_NAME, GROUP_NAME));
+    }
+
     /**
      * This test case tries to re-register / reset changed job classes (cron and simple trigger) during runtime after the scheduler has been initialized with {@link JobsCollection}
      */
@@ -218,6 +261,7 @@ class QuartzPlusAutoConfigurationTest {
         props.setProperty("testing.on.error.repeat.count", "2");
         props.setProperty("testing.on.error.repeat.delay", "1");
         props.setProperty("testing.cron.trigger", "0/30 * * * * ?");
+        props.setProperty("quartz-plus.error-recovery.interval", "1h");
         app.setDefaultProperties(props);
         app.setBannerMode(Banner.Mode.OFF);
         appContext = app.run();
@@ -265,6 +309,44 @@ class QuartzPlusAutoConfigurationTest {
         @Override
         public void onSuccess(final JobExecutionContext jobExecutionContext) {
             TestJob.successCountDownLatch.countDown();
+        }
+    }
+
+    @JobSpec(
+            jobName = JOB_IN_ERROR_NAME,
+            groupName = GROUP_NAME,
+            triggerName = JOB_IN_ERROR_TRIGGER,
+            triggerState = @TriggerState(enabled = TriggerState.State.ENABLED, startType = TriggerState.StartType.PAUSED),
+            trigger = @TriggerSpec(
+                    simpleTrigger = @SimpleTriggerSpec(
+                            repeatCount = SimpleTriggerable.REPEAT_INDEFINITELY,
+                            repeatInterval = 3_600_000
+                    )
+            )
+    )
+    public static class TestJobInError extends Job {
+
+        @Override
+        public void executeJob(final JobExecutionContext jobExecutionContext) {
+        }
+    }
+
+    @JobSpec(
+            jobName = JOB_WITHOUT_TRIGGER_NAME,
+            groupName = GROUP_NAME,
+            triggerName = JOB_WITHOUT_TRIGGER_TRIGGER,
+            triggerState = @TriggerState(enabled = TriggerState.State.ENABLED, startType = TriggerState.StartType.PAUSED),
+            trigger = @TriggerSpec(
+                    simpleTrigger = @SimpleTriggerSpec(
+                            repeatCount = SimpleTriggerable.REPEAT_INDEFINITELY,
+                            repeatInterval = 60000
+                    )
+            )
+    )
+    public static class TestJobWithoutTrigger extends Job {
+
+        @Override
+        public void executeJob(final JobExecutionContext jobExecutionContext) {
         }
     }
 

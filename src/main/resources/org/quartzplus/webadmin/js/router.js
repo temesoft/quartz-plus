@@ -54,9 +54,13 @@ export function matchRoute(routes, path) {
         const match = path.match(pattern);
         if (match) {
             const params = {};
-            names.forEach((name, i) => {
-                params[name] = decodeURIComponent(match[i + 1]);
-            });
+            try {
+                names.forEach((name, i) => {
+                    params[name] = decodeURIComponent(match[i + 1]);
+                });
+            } catch (e) {
+                return null; // a malformed %-escape, e.g. typed into the address: no page, so the default one
+            }
             return {route, params};
         }
     }

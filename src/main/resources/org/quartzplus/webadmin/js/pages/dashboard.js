@@ -2,7 +2,7 @@ import {html, useContext, useState} from '../lib.js';
 import {api} from '../api.js';
 import {ChartView} from '../charts.js';
 import {AppContext, useApi} from '../data.js';
-import {formatDateTime, formatDuration, formatNumber, fromNow} from '../format.js';
+import {formatDateTime, formatDuration, formatNumber, fromNow, fromNowAhead} from '../format.js';
 import {href, triggerHref} from '../router.js';
 import {executionsChart, RangeSwitch, RANGES, readRange, statsQuery, storeRange, summarize} from '../stats.js';
 import {Card, Empty, Icon, PageHeader, Pending, useNow} from '../ui.js';
@@ -40,13 +40,19 @@ function TriggerStates({triggers}) {
     if (!triggers.length) {
         return html`<${Empty}>No triggers<//>`;
     }
-    return html`<div class="state-bar" role="img" aria-label=${present.map(([s, , l]) => counts[s] + ' ' + l).join(', ')}>
+    const errors = counts.ERROR || 0;
+    return html`${errors > 0 && html`<div class="alert alert-error" role="alert"><${Icon} name="triangle-alert"/>
+            <span><span class="strong">${errors === 1 ? '1 trigger is' : errors + ' triggers are'} in ERROR</span>
+            and will not fire until reset.</span>
+            <a class="btn btn-danger btn-sm" href=${href('/triggers', {state: 'ERROR'})}>Show</a></div>`}
+        <div class="state-bar" role="img" aria-label=${present.map(([s, , l]) => counts[s] + ' ' + l).join(', ')}>
             ${present.map(([state, kind, label]) => html`<a key=${state} class=${'badge-' + kind} href=${href('/triggers', {state})}
                 style=${'flex: ' + counts[state]} title=${counts[state] + ' ' + label}></a>`)}
         </div>
         <ul class="legend">
-            ${present.map(([state, kind, label]) => html`<li key=${state}><a href=${href('/triggers', {state})}>
-                <span class=${'dot badge-' + kind}></span><span class="strong">${counts[state]}</span> ${label}</a></li>`)}
+            ${present.map(([state, kind, label]) => html`<li key=${state} class=${state === 'ERROR' ? 'legend-error' : ''}>
+                <a href=${href('/triggers', {state})}><span class=${'dot badge-' + kind}></span>
+                <span class="strong">${counts[state]}</span> ${label}${state === 'ERROR' && html`<${Icon} name="triangle-alert"/>`}</a></li>`)}
         </ul>`;
 }
 
@@ -84,7 +90,7 @@ function NextFires({triggers}) {
                 <a class="strong" href=${triggerHref(trigger.group, trigger.name)}>${trigger.name}</a>
                 <span class="item-sub">${trigger.group} · ${trigger.jobName}</span>
             </div>
-            <span class="item-side" title=${formatDateTime(trigger.nextFireTime)}>${fromNow(trigger.nextFireTime, now)}</span>
+            <span class="item-side" title=${formatDateTime(trigger.nextFireTime)}>${fromNowAhead(trigger.nextFireTime, now)}</span>
         </li>`)}
     </ul>`;
 }

@@ -23,13 +23,13 @@ import static org.springframework.http.HttpStatus.OK;
  * metadata from the Quartz {@link Scheduler}, the list of registered {@link Job} classes,
  * active log service configuration, and system URIs.
  * <p>
- * Access this endpoint via the {@code /actuator/quartz-plus} path (depending on your
- * Actuator configuration).
+ * Access this endpoint via the {@code /actuator/quartzplus} path (depending on your
+ * Actuator configuration); it is exposed under the name {@code quartzplus}.
  *
  * @see SchedulerInfo
  * @see JobExecutionLogService
  */
-@Endpoint(id = "quartz-plus")
+@Endpoint(id = "quartzplus")
 public class QuartzPlusManagementEndpoint {
 
     private final Scheduler scheduler;
