@@ -1,4 +1,4 @@
-// Pause, resume and run-now for a trigger, shared by the trigger list and the trigger details page.
+// Pause, resume, reset (from ERROR) and run-now for a trigger, shared by the trigger list and the trigger details page.
 import {html, useEffect, useRef, useState} from './lib.js';
 import {api} from './api.js';
 import {Dialog, Icon, KeyValues, toast, toastError} from './ui.js';
@@ -75,6 +75,8 @@ export function useTriggerActions(onDone) {
         'Trigger "' + keyOf(trigger) + '" is paused');
     const resume = (trigger) => act(trigger, () => api.post('/trigger/resume', keyParams(trigger)),
         'Trigger "' + keyOf(trigger) + '" is resumed');
+    const reset = (trigger) => act(trigger, () => api.post('/trigger/reset', keyParams(trigger)),
+        'Trigger "' + keyOf(trigger) + '" is reset and fires again');
     const run = async (trigger, jobData) => {
         setRunError(null);
         const done = await act(trigger, () => api.post('/trigger/execute', {...keyParams(trigger), jobName: trigger.jobName}, jobData),
@@ -93,6 +95,7 @@ export function useTriggerActions(onDone) {
         busy: (trigger) => busyKey === keyOf(trigger),
         pause,
         resume,
+        reset,
         openRun,
         dialog: html`<${ExecuteDialog} trigger=${runFor} busy=${runFor && busyKey === keyOf(runFor)} error=${runError}
             onRun=${run} onClose=${() => setRunFor(null)}/>`

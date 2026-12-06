@@ -92,6 +92,7 @@ public class SchedulerRestController {
     private static final String TRIGGER_URI = "/trigger";
     private static final String PAUSE_URI = "/trigger/pause";
     private static final String RESUME_URI = "/trigger/resume";
+    private static final String RESET_URI = "/trigger/reset";
     private static final String JOBS_URI = "/jobs";
     private static final String JOBS_EXEC_URI = "/trigger/execute";
     private static final String LOGS_URI = "/log";
@@ -233,6 +234,26 @@ public class SchedulerRestController {
         if (scheduler.checkExists(key)) {
             if (scheduler.getTriggerState(key) != Trigger.TriggerState.PAUSED) {
                 scheduler.pauseTrigger(key);
+                return new ResponseEntity<Trigger>(scheduler.getTrigger(key), HttpStatus.ACCEPTED);
+            } else {
+                throw new JobTriggerIncorrectState();
+            }
+        } else {
+            throw new JobTriggerNotFoundException();
+        }
+    }
+
+    @RequestMapping(value = RESET_URI, method = POST)
+    @Operation(summary = "Puts back a trigger that is in ERROR state, so it fires again", method = "POST")
+    public ResponseEntity<Trigger> resetJob(
+            @RequestParam(value = PARAMETER_NAME_GROUP_NAME) final String groupName,
+            @RequestParam(value = PARAMETER_NAME_TRIGGER_NAME) final String triggerName
+    ) throws SchedulerException, JobTriggerNotFoundException, JobTriggerIncorrectState {
+        final var key = new TriggerKey(triggerName, groupName);
+        if (scheduler.checkExists(key)) {
+            if (scheduler.getTriggerState(key) == Trigger.TriggerState.ERROR) {
+                scheduler.resetTriggerFromErrorState(key);
+                LOGGER.info("Trigger [{}] was reset from ERROR state through the API", key);
                 return new ResponseEntity<Trigger>(scheduler.getTrigger(key), HttpStatus.ACCEPTED);
             } else {
                 throw new JobTriggerIncorrectState();

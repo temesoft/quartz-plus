@@ -55,6 +55,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.SimpleTimeZone;
 import java.util.TimeZone;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -91,6 +92,7 @@ public class QuartzExecutorServiceImpl implements QuartzExecutorService, Closeab
 
     private static final Logger LOGGER = LoggerFactory.getLogger(QuartzExecutorServiceImpl.class);
     private static final String JOB_SPEC_MEMBERS_REGEX = "[^a-zA-Z0-9_\\-]";
+    private static final String ERROR_RECOVERY_ENABLED_PROPERTY = "quartz-plus.error-recovery.enabled";
 
     private final ObjectMapper objectMapper;
     private final JobExecutionLogService jobExecutionLogService;
@@ -99,6 +101,7 @@ public class QuartzExecutorServiceImpl implements QuartzExecutorService, Closeab
     private final ExpressionProcessor expressionProcessor;
     private final Scheduler scheduler;
     private final ApplicationContext applicationContext;
+    private final Map<TriggerKey, JobKey> registeredTriggers = new ConcurrentHashMap<>();
 
     /**
      * Constructs a new {@code QuartzExecutorServiceImpl} with the necessary dependencies for
@@ -470,21 +473,60 @@ public class QuartzExecutorServiceImpl implements QuartzExecutorService, Closeab
             if (jobDataMap != null && !jobDataMap.isEmpty()) {
                 trigger.getJobDataMap().putAll(jobDataMap);
             }
+            // A job stored without its trigger (storing the two is not atomic in a JDBC job store without a
+            // surrounding transaction, so a failure between them leaves the job alone) would otherwise make
+            // scheduleJob fail with ObjectAlreadyExistsException on every start; it is deleted and stored again.
+            if (scheduler.checkExists(job.getKey())) {
+                LOGGER.warn("Job [{}] is stored without its trigger, storing it again", jobSpec.jobName());
+                scheduler.deleteJob(job.getKey());
+            }
             scheduler.scheduleJob(job, trigger);
             if (startPaused) {
                 scheduler.pauseTrigger(trigger.getKey());
             }
+            registeredTriggers.put(trigger.getKey(), trigger.getJobKey());
             final var state = scheduler.getTriggerState(trigger.getKey());
             final var message = String.format("Scheduled job [%s] (current state: %s)", jobSpec.jobName(), state.name());
             LOGGER.info(message);
             return new JobRegistrationResult(true, false, false, message, trigger, job);
         } else {
+            registeredTriggers.put(trigger.getKey(), trigger.getJobKey());
+            if (isErrorRecoveryEnabled()) {
+                resetIfInError(scheduler, trigger.getKey(), trigger.getJobKey());
+            }
             final var state = scheduler.getTriggerState(trigger.getKey());
             final var message = String.format("Job [%s] is already scheduled (current state: %s)", jobSpec.jobName(), state.name());
             LOGGER.info(message);
             return new JobRegistrationResult(false, true, false, message, trigger,
                     scheduler.getJobDetail(new JobKey(jobSpec.jobName(), jobSpec.groupName())));
         }
+    }
+
+    @Override
+    public List<TriggerKey> resetRegisteredTriggersInError() throws SchedulerException {
+        final var reset = new ArrayList<TriggerKey>();
+        for (final var registered : registeredTriggers.entrySet()) {
+            if (resetIfInError(scheduler, registered.getKey(), registered.getValue())) {
+                reset.add(registered.getKey());
+            }
+        }
+        return reset;
+    }
+
+    private boolean isErrorRecoveryEnabled() {
+        return environment.getProperty(ERROR_RECOVERY_ENABLED_PROPERTY, Boolean.class, true);
+    }
+
+    private static boolean resetIfInError(final Scheduler scheduler,
+                                          final TriggerKey triggerKey,
+                                          final JobKey jobKey) throws SchedulerException {
+        if (scheduler.getTriggerState(triggerKey) != Trigger.TriggerState.ERROR) {
+            return false;
+        }
+        scheduler.resetTriggerFromErrorState(triggerKey);
+        LOGGER.warn("Trigger [{}] of job [{}] was in ERROR state and is reset (current state: {})",
+                triggerKey, jobKey, scheduler.getTriggerState(triggerKey));
+        return true;
     }
 
     /**

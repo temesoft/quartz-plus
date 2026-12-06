@@ -2,8 +2,6 @@
 -- Table structure for table JobExecutionLog (PostgreSQL)
 --
 
-DROP TABLE IF EXISTS ${executionLogTablePrefix}JOB_EXECUTION_LOG;
-
 CREATE TABLE ${executionLogTablePrefix}JOB_EXECUTION_LOG (
   id varchar(255) NOT NULL,
   createTime TIMESTAMP NOT NULL,

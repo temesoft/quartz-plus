@@ -104,7 +104,10 @@ export function TriggersPage({query}) {
                     <td><${Time} value=${trigger.previousFireTime}/></td>
                     <td><${Time} value=${trigger.nextFireTime} ahead/></td>
                     <td class="row-actions">
-                        ${t.state === 'PAUSED'
+                        ${t.state === 'ERROR'
+                            ? html`<button type="button" class="icon-btn icon-btn-danger" title="Reset from ERROR" aria-label=${'Reset ' + trigger.name}
+                                disabled=${busy} onClick=${() => actions.reset(trigger)}><${Icon} name="rotate-ccw"/></button>`
+                            : t.state === 'PAUSED'
                             ? html`<button type="button" class="icon-btn" title="Resume" aria-label=${'Resume ' + trigger.name}
                                 disabled=${busy} onClick=${() => actions.resume(trigger)}><${Icon} name="play"/></button>`
                             : html`<button type="button" class="icon-btn" title="Pause" aria-label=${'Pause ' + trigger.name}

@@ -1,6 +1,18 @@
 # Changes
 
 ### Version 1.0.6 (2026-11-28)
+- **Actuator endpoint id changed from `quartz-plus` to `quartzplus`**: the path is now `/actuator/quartzplus` and the exposure name `quartzplus` (Spring Boot warned that `quartz-plus` is not a valid endpoint id); to keep the old path, set `management.endpoints.web.path-mapping.quartzplus=quartz-plus`
+- Flyway scripts no longer drop the tables they create: on an empty database they logged a warning per table, and on a schema that already had Quartz tables but no quartz-plus history they silently replaced them; such a start now fails with "table already exists"
+- MySQL scripts create the tables in `utf8mb4` instead of the deprecated `utf8` alias, and without integer display widths (`INT(11)`, `BIGINT(13)`), so an empty MySQL 8.4 / 9.x database starts without Flyway `DB:` warnings
+- Databases migrated by an earlier version have the old checksums of the changed `V1_2` / `V1_3` scripts: quartz-plus updates those two checksums at start-up; any other Flyway validation problem still stops the start-up
+- Flyway no longer runs quartz-plus migrations in out-of-order mode, which logged a warning on every start
+- Triggers of jobs registered on this node that Quartz has set to `ERROR` (e.g. an old node of a cluster that cannot load a new job's class during a rolling deploy) are reset at registration and every `quartz-plus.error-recovery.interval` (default 1 minute) on a separate thread, logged at WARN; switch off with `quartz-plus.error-recovery.enabled=false`. Triggers of other jobs are left in `ERROR`
+- New gauge `jobs.triggers` with a `state` tag (normal, paused, blocked, error, complete), read when scraped and cached for 10 seconds
+- Health indicator reports `errorTriggers` (and up to 10 `errorTriggerNames`) and stays UP; it is now registered by the auto-configuration, so it is present in every host, not only one that scans the `org.quartzplus` package
+- New API call `POST {api-uri}/trigger/reset?groupName=..&triggerName=..` puts back a trigger in `ERROR` (`404` unknown trigger, `400` when not in `ERROR`)
+- Web admin: a trigger in `ERROR` has a Reset button (trigger list and trigger details, with an explanation on the details page), and the Dashboard shows a warning with a link to those triggers
+- Tests run against MySQL 8.4, MySQL 9.7 and PostgreSQL 17 with Testcontainers (skipped without Docker)
+- Registering a job whose trigger is missing but whose job is still stored (left by a start that failed between storing the job and its trigger, for example on a database deadlock) deletes the leftover job and schedules it again, instead of failing with `ObjectAlreadyExistsException` on every start
 - Web admin next fire times (Dashboard "Next to fire", trigger list, trigger details) read "now" once the time has passed and the page has not been refreshed yet, instead of "x seconds ago"
 - Web admin auto refresh skips a tick while the previous load of a page is still running; before, an endpoint slower than the refresh interval had every answer dropped and the page stopped updating (or stayed on "Loading…")
 - Web admin shows an error when the API answers with something other than JSON (e.g. a login page after the session expired) instead of breaking the page

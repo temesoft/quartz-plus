@@ -5,11 +5,13 @@ import org.apache.commons.lang3.RandomStringUtils;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.quartz.JobBuilder;
 import org.quartz.JobExecutionContext;
 import org.quartz.JobKey;
 import org.quartz.Scheduler;
 import org.quartz.SchedulerException;
 import org.quartz.Trigger;
+import org.quartz.TriggerBuilder;
 import org.quartz.TriggerKey;
 import org.quartz.impl.triggers.SimpleTriggerImpl;
 import org.quartzplus.Job;
@@ -52,9 +54,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.Date;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.http.HttpStatus.ACCEPTED;
 import static org.springframework.http.HttpStatus.BAD_REQUEST;
 import static org.springframework.http.HttpStatus.NOT_FOUND;
 
@@ -66,6 +70,8 @@ class SchedulerRestControllerTest {
     private static final String TEST_JOB_NAME = "SchedulerRestControllerTest_TestJob";
     private static final String TEST_JOB_NAME_REMOVABLE = "SchedulerRestControllerTest_RemovableTestJob";
     private static final String TEST_JOB_TRIGGER_REMOVABLE = "SchedulerRestControllerTest_RemovableTestJobTrigger";
+    private static final String TEST_JOB_NAME_IN_ERROR = "SchedulerRestControllerTest_InErrorTestJob";
+    private static final String TEST_JOB_TRIGGER_IN_ERROR = "SchedulerRestControllerTest_InErrorTestJobTrigger";
     private static final CountDownLatch COUNT_DOWN_LATCH = new CountDownLatch(1);
     private static final String URL_PREFIX = "http://localhost:";
     private static final String SCHEDULER_URI = "/test-scheduler-api";
@@ -248,6 +254,42 @@ class SchedulerRestControllerTest {
     void testResumeTriggerNotFound() {
         final var response = restTemplate.postForEntity(URL_PREFIX + port + SCHEDULER_URI + "/" + GROUP_NAME + "/triggers/" + "trigger-does-not-exist" + "/resume", "", Map.class);
         assertThat(response).isNotNull();
+        assertThat(response.getStatusCode()).isEqualTo(NOT_FOUND);
+    }
+
+    @Test
+    void testResetTrigger_InError_IsAcceptedAndBackToNormal() throws SchedulerException {
+        final var triggerKey = new TriggerKey(TEST_JOB_TRIGGER_IN_ERROR, GROUP_NAME);
+        scheduler.scheduleJob(
+                JobBuilder.newJob(PlainQuartzTestJob.class).withIdentity(TEST_JOB_NAME_IN_ERROR, GROUP_NAME).build(),
+                TriggerBuilder.newTrigger().withIdentity(triggerKey)
+                        .startAt(Date.from(Instant.now().plus(1, ChronoUnit.HOURS)))
+                        .build());
+        new JdbcTemplate(appContext.getBean(DataSource.class)).update(
+                "UPDATE QRTZ_TRIGGERS SET TRIGGER_STATE = 'ERROR' WHERE TRIGGER_NAME = ? AND TRIGGER_GROUP = ?",
+                TEST_JOB_TRIGGER_IN_ERROR, GROUP_NAME);
+        assertThat(scheduler.getTriggerState(triggerKey)).isEqualTo(Trigger.TriggerState.ERROR);
+
+        final var response = restTemplate.postForEntity(URL_PREFIX + port + SCHEDULER_URI + "/trigger/reset?groupName=" + GROUP_NAME
+                + "&triggerName=" + TEST_JOB_TRIGGER_IN_ERROR, "", Map.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(ACCEPTED);
+        assertThat(response.getBody()).containsEntry("name", TEST_JOB_TRIGGER_IN_ERROR);
+        assertThat(scheduler.getTriggerState(triggerKey)).isEqualTo(Trigger.TriggerState.NORMAL);
+        scheduler.deleteJob(new JobKey(TEST_JOB_NAME_IN_ERROR, GROUP_NAME));
+    }
+
+    @Test
+    void testResetTrigger_NotInError_IsRefused() {
+        final var response = restTemplate.postForEntity(URL_PREFIX + port + SCHEDULER_URI + "/trigger/reset?groupName=" + GROUP_NAME
+                + "&triggerName=" + TEST_JOB_TRIGGER, "", Map.class);
+        assertThat(response.getStatusCode()).isEqualTo(BAD_REQUEST);
+    }
+
+    @Test
+    void testResetTrigger_NotFound() {
+        final var response = restTemplate.postForEntity(URL_PREFIX + port + SCHEDULER_URI + "/trigger/reset?groupName=" + GROUP_NAME
+                + "&triggerName=trigger-does-not-exist", "", Map.class);
         assertThat(response.getStatusCode()).isEqualTo(NOT_FOUND);
     }
 
@@ -711,6 +753,13 @@ class SchedulerRestControllerTest {
         @Bean
         JobsCollection schedulerRestControllerTestJobsCollection() {
             return () -> List.of(TestJob.class, RemovableTestJob.class);
+        }
+    }
+
+    public static class PlainQuartzTestJob implements org.quartz.Job {
+
+        @Override
+        public void execute(final JobExecutionContext jobExecutionContext) {
         }
     }
 }

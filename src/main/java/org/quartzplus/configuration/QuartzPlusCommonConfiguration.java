@@ -1,6 +1,7 @@
 package org.quartzplus.configuration;
 
 import com.google.common.collect.Maps;
+import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.annotation.Nullable;
@@ -9,8 +10,10 @@ import org.quartz.Job;
 import org.quartz.Scheduler;
 import org.quartz.SchedulerContext;
 import org.quartz.SchedulerException;
+import org.quartz.Trigger;
 import org.quartz.spi.JobFactory;
 import org.quartz.spi.TriggerFiredBundle;
+import org.quartzplus.internal.TriggerErrorRecoveryTask;
 import org.quartzplus.resource.SchedulerRestController;
 import org.quartzplus.service.DataSourceJobExecutionLogServiceImpl;
 import org.quartzplus.service.ExpressionProcessor;
@@ -20,9 +23,12 @@ import org.quartzplus.service.JobExecutionLogService;
 import org.quartzplus.service.JobsCollection;
 import org.quartzplus.service.QuartzExecutorService;
 import org.quartzplus.service.QuartzExecutorServiceImpl;
+import org.quartzplus.service.TriggerStateService;
+import org.quartzplus.service.TriggerStateServiceImpl;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.beans.factory.config.AutowireCapableBeanFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.quartz.autoconfigure.QuartzProperties;
 import org.springframework.context.ApplicationContext;
@@ -45,7 +51,9 @@ import tools.jackson.databind.SerializationFeature;
 import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
+import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -71,6 +79,18 @@ import java.util.Map;
 @SuppressWarnings("SpringJavaInjectionPointsAutowiringInspection")
 @EnableConfigurationProperties(QuartzPlusProperties.class)
 public class QuartzPlusCommonConfiguration {
+
+    /**
+     * Name of the gauge counting triggers per state; the state is in its {@code state} tag.
+     */
+    public static final String TRIGGER_STATE_GAUGE = "jobs.triggers";
+    private static final Duration TRIGGER_STATE_CACHE_TIME = Duration.ofSeconds(10);
+    private static final List<Trigger.TriggerState> GAUGED_TRIGGER_STATES = List.of(
+            Trigger.TriggerState.NORMAL,
+            Trigger.TriggerState.PAUSED,
+            Trigger.TriggerState.BLOCKED,
+            Trigger.TriggerState.ERROR,
+            Trigger.TriggerState.COMPLETE);
 
     private final ApplicationContext applicationContext;
     private final Scheduler scheduler;
@@ -223,6 +243,55 @@ public class QuartzPlusCommonConfiguration {
                 expressionProcessor,
                 quartzScheduler
         );
+    }
+
+    /**
+     * Puts back the triggers of this node's jobs found in Quartz's {@code ERROR} state, every
+     * {@code quartz-plus.error-recovery.interval}, unless {@code quartz-plus.error-recovery.enabled} is {@code false}.
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnProperty(name = QuartzPlusProperties.PREFIX + ".error-recovery.enabled", havingValue = "true", matchIfMissing = true)
+    TriggerErrorRecoveryTask triggerErrorRecoveryTask(final QuartzExecutorService quartzExecutorService,
+                                                      final Scheduler quartzScheduler) {
+        return new TriggerErrorRecoveryTask(quartzExecutorService, quartzScheduler,
+                quartzPlusProperties.getErrorRecovery().getInterval());
+    }
+
+    /**
+     * Counts triggers per state, and publishes the counts as the {@value #TRIGGER_STATE_GAUGE} gauge with a
+     * {@code state} tag (normal, paused, blocked, error, complete). The counts are read when the gauge or the health
+     * indicator asks for them, at most once every 10 seconds.
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    TriggerStateService triggerStateService(final Scheduler quartzScheduler, final MeterRegistry meterRegistry) {
+        final var service = new TriggerStateServiceImpl(quartzScheduler, TRIGGER_STATE_CACHE_TIME);
+        for (final var state : GAUGED_TRIGGER_STATES) {
+            Gauge.builder(TRIGGER_STATE_GAUGE, service, triggerStateService -> countTriggers(triggerStateService, state))
+                    .tag("state", state.name().toLowerCase(Locale.ROOT))
+                    .description("Number of triggers in this state")
+                    .register(meterRegistry);
+        }
+        return service;
+    }
+
+    private static double countTriggers(final TriggerStateService triggerStateService, final Trigger.TriggerState state) {
+        try {
+            return triggerStateService.getTriggerStates().count(state);
+        } catch (final SchedulerException e) {
+            return Double.NaN;
+        }
+    }
+
+    /**
+     * Reports the scheduler's status, and the triggers in {@code ERROR}, to the actuator health endpoint.
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    QuartzPlusSchedulerHealthIndicator quartzPlusSchedulerHealthIndicator(final Scheduler quartzScheduler,
+                                                                          final TriggerStateService triggerStateService) {
+        return new QuartzPlusSchedulerHealthIndicator(quartzScheduler, triggerStateService);
     }
 
     /**

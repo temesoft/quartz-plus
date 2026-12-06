@@ -107,7 +107,9 @@ export function TriggerDetailsPage({params}) {
     };
 
     const buttons = html`
-        ${state === 'PAUSED'
+        ${state === 'ERROR'
+            ? html`<button type="button" class="btn btn-danger" disabled=${busy} onClick=${() => actions.reset(trigger)}><${Icon} name="rotate-ccw"/>Reset</button>`
+            : state === 'PAUSED'
             ? html`<button type="button" class="btn btn-primary" disabled=${busy} onClick=${() => actions.resume(trigger)}><${Icon} name="play"/>Resume</button>`
             : html`<button type="button" class="btn" disabled=${busy} onClick=${() => actions.pause(trigger)}><${Icon} name="pause"/>Pause</button>`}
         <button type="button" class="btn" disabled=${busy} onClick=${() => actions.openRun(trigger)}><${Icon} name="zap"/>Run now</button>
@@ -117,6 +119,10 @@ export function TriggerDetailsPage({params}) {
         }}><${Icon} name="trash-2"/>Remove</button>`;
 
     return html`${header(state, buttons)}
+    ${state === 'ERROR' && html`<div class="alert alert-error" role="alert"><${Icon} name="triangle-alert"/>
+        <span><span class="strong">This trigger is in ERROR and does not fire until it is reset.</span>
+        Quartz sets this state when it cannot fire the trigger, for example when a node of the cluster cannot load the
+        job class. Nodes that registered the job reset it on their own; Reset does it now.</span></div>`}
     <div class="grid grid-3">
         <${Card} title="Schedule" icon="calendar-clock">
             <${KeyValues} rows=${[

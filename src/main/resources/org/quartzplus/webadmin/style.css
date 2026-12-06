@@ -372,6 +372,39 @@ html[data-theme="dark"] .btn-danger {
     color: var(--fail);
 }
 
+.icon-btn.icon-btn-danger,
+.icon-btn.icon-btn-danger:hover {
+    color: var(--fail);
+    border-color: var(--fail);
+    background: var(--fail-soft);
+}
+
+.alert {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0 0 14px;
+    padding: 10px 12px;
+    border: 1px solid var(--c);
+    border-radius: var(--radius);
+    background: var(--c-soft);
+    color: var(--text);
+}
+
+.alert > .icon {
+    flex: none;
+    color: var(--c);
+}
+
+.alert > span {
+    flex: 1;
+}
+
+.alert-error {
+    --c: var(--fail);
+    --c-soft: var(--fail-soft);
+}
+
 .icon-btn {
     display: inline-flex;
     align-items: center;
@@ -949,6 +982,11 @@ pre.code.code-nowrap {
     align-items: center;
     gap: 8px;
     color: var(--text);
+}
+
+.legend .legend-error a {
+    color: var(--fail);
+    font-weight: 700;
 }
 
 .dot {
