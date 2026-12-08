@@ -88,14 +88,14 @@ without boilerplate.
 <dependency>
     <groupId>io.github.temesoft</groupId>
     <artifactId>quartz-plus</artifactId>
-    <version>1.0.6</version>
+    <version>1.0.7</version>
 </dependency>
 ```
 
 ### Gradle installation
 
 ```gradle
-testImplementation 'io.github.temesoft:quartz-plus:1.0.6'
+testImplementation 'io.github.temesoft:quartz-plus:1.0.7'
 ```
 
 
@@ -604,7 +604,9 @@ jobs.<groupName>.<jobName>.failure   (Counter)
 jobs.<groupName>.<jobName>.duration  (Timer)
 ```
 
-These integrate with any Micrometer-compatible backend (Prometheus, Datadog, CloudWatch, etc.).
+These integrate with any Micrometer-compatible backend (Prometheus, Datadog, CloudWatch, etc.). `GET /scheduler/metrics`
+and the Instance metrics page list only these job meters: other meters whose name starts with `jobs.` (the trigger
+state gauge below, or a host's own) are left out.
 
 If no `MeterRegistry` bean is found, a `SimpleMeterRegistry` is created automatically.
 
@@ -684,6 +686,10 @@ A built-in single-page administration interface is available at `/scheduler/admi
 - **Triggers** - all triggers with state and previous/next fire times; search, filter by state, sort, and pause,
   resume, reset (from `ERROR`) or run a trigger from the list. A trigger's page shows its schedule (a cron expression also in words), its
   next five fire times, the duration of its job over time, and removes the trigger after a confirmation
+- **Schedule** - one row per trigger: the runs that finished in the last 1, 6 or 24 hours as bars, a line at now, and
+  the fires planned for as many hours ahead as marks (a trigger with more than 100 planned fires in the window is drawn
+  as a striped band). Paused triggers and triggers in `ERROR` are greyed; runs started with "Run now" get a row per
+  job. A click on a run opens its log, a click on a planned fire opens the trigger
 - **Job classes** - jobs with their classes and descriptions
 - **Execution logs** - paginated execution history, filtered by result and time on the server, with duration, message,
   job data and captured output or stack trace (each with copy and line-wrap buttons); a **Timeline** view draws the runs
@@ -752,6 +758,7 @@ for auto-generated API documentation.
 | `GET`    | `/scheduler/log/timeline`       | Latest runs in a time window, without job data and output                            |
 | `GET`    | `/scheduler/stats`              | Runs added up per time bucket (`?from=&to=&bucketSeconds=&groupName=&jobName=`)      |
 | `GET`    | `/scheduler/trigger/fire-times` | Next fire times of a trigger (`?groupName=&triggerName=&count=`)                     |
+| `GET`    | `/scheduler/schedule`           | Planned fire times of every trigger in a time window (`?from=&to=`)                  |
 | `GET`    | `/scheduler/nodes`              | List cluster execution nodes                                                         |
 | `GET`    | `/scheduler/metrics`            | Job execution metrics                                                                |
 | `GET`    | `/scheduler/config`             | Active configuration properties (passwords masked)                                   |
@@ -798,6 +805,11 @@ Times are ISO-8601 instants, e.g. `2026-11-27T10:00:00Z`; a range `[from, to)` i
   hours) up per bucket of `bucketSeconds` (default 3600): one entry per bucket, oldest first, also for buckets without
   runs, with `start`, `end`, `successCount`, `failureCount`, `totalDuration`, `averageDuration` and `maxDuration`
   (milliseconds). The range may be at most 31 days and hold at most 200 buckets; otherwise the answer is `400`.
+- `GET /scheduler/schedule?from=&to=` lists every trigger with the times it is planned to fire in the range (default:
+  the next hour), skipping times its calendar excludes: `triggerGroup`, `triggerName`, `jobGroup`, `jobName`, `state`,
+  `fireTimes` (the first 100 at most), `more` (`true` when it fires more often in the range) and `finalFireTime`
+  (`null` when it fires without end). A trigger that is paused, in `ERROR` or complete has no fire times. The range
+  may be at most 31 days; otherwise the answer is `400`.
 - `GET /scheduler/trigger/fire-times?groupName=&triggerName=&count=` returns the next `count` (default 5, at most 50)
   fire times of a trigger, skipping times its calendar excludes; a paused trigger fires at them only once resumed.
 

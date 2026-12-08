@@ -4,10 +4,12 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.Lists;
 import com.google.common.collect.Maps;
 import com.google.common.collect.Sets;
+import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import io.swagger.v3.oas.annotations.Operation;
+import org.quartz.Calendar;
 import org.quartz.JobDetail;
 import org.quartz.JobKey;
 import org.quartz.Scheduler;
@@ -16,6 +18,7 @@ import org.quartz.Trigger;
 import org.quartz.TriggerKey;
 import org.quartz.impl.matchers.GroupMatcher;
 import org.quartzplus.Job;
+import org.quartzplus.JobMetricTypeEnum;
 import org.quartzplus.annotation.CronTriggerSpec;
 import org.quartzplus.annotation.JobSpec;
 import org.quartzplus.annotation.OnErrorSpec;
@@ -26,6 +29,7 @@ import org.quartzplus.configuration.Constants;
 import org.quartzplus.configuration.QuartzPlusCommonConfiguration;
 import org.quartzplus.configuration.QuartzPlusProperties;
 import org.quartzplus.domain.JobExecutionLog;
+import org.quartzplus.domain.PlannedTriggerFires;
 import org.quartzplus.domain.QuartzExecutionNode;
 import org.quartzplus.domain.SchedulerInfo;
 import org.quartzplus.domain.TriggerDefinition;
@@ -57,8 +61,11 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Date;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TimeZone;
 import java.util.concurrent.TimeUnit;
@@ -103,12 +110,15 @@ public class SchedulerRestController {
     private static final String LOGS_TIMELINE_URI = "/log/timeline";
     private static final String STATS_URI = "/stats";
     private static final String TRIGGER_FIRE_TIMES_URI = "/trigger/fire-times";
+    private static final String SCHEDULE_URI = "/schedule";
     private static final String MESSAGE = "message";
     private static final int MAX_TIMELINE_RUNS = 1000;
     private static final Duration MAX_STATS_RANGE = Duration.ofDays(31);
     private static final int MAX_STATS_BUCKETS = 200;
     private static final int MAX_FIRE_TIMES = 50;
     private static final int MAX_FIRE_TIMES_CHECKED = 10_000;
+    private static final int MAX_PLANNED_FIRE_TIMES = 100;
+    private static final Duration MAX_SCHEDULE_RANGE = Duration.ofDays(31);
     private static final String EMPTY_JSON = "{}";
     private static final String METRIC_PREFIX_WITH_DOT = Job.METRIC_PREFIX + ".";
 
@@ -483,16 +493,71 @@ public class SchedulerRestController {
             throw new JobTriggerNotFoundException();
         }
         final var calendar = trigger.getCalendarName() == null ? null : scheduler.getCalendar(trigger.getCalendarName());
+        return new ResponseEntity<>(fireTimes(trigger, calendar, trigger.getNextFireTime(), null, count), OK);
+    }
+
+    @GetMapping(SCHEDULE_URI)
+    @Operation(summary = "Returns the planned fire times of every trigger in [from, to) (default: the next hour), at most "
+            + MAX_PLANNED_FIRE_TIMES + " per trigger, skipping times a trigger's calendar excludes; a trigger that is "
+            + "paused, in ERROR or complete has none", method = "GET")
+    public ResponseEntity<?> getSchedule(
+            @RequestParam(value = Constants.PARAMETER_NAME_FROM, required = false) final Instant from,
+            @RequestParam(value = Constants.PARAMETER_NAME_TO, required = false) final Instant to
+    ) throws SchedulerException {
+        final var start = from == null ? Instant.now() : from;
+        final var end = to == null ? start.plus(Duration.ofHours(1)) : to;
+        if (!start.isBefore(end)) {
+            return badRequest("from must be before to");
+        }
+        if (Duration.between(start, end).compareTo(MAX_SCHEDULE_RANGE) > 0) {
+            return badRequest("The range may be at most " + MAX_SCHEDULE_RANGE.toDays() + " days");
+        }
+        final var calendars = new HashMap<String, Calendar>();
+        final var result = new ArrayList<PlannedTriggerFires>();
+        for (final var key : scheduler.getTriggerKeys(GroupMatcher.anyTriggerGroup())) {
+            final var trigger = scheduler.getTrigger(key);
+            if (trigger == null) {
+                continue; // removed since the keys were read
+            }
+            final var state = scheduler.getTriggerState(key);
+            var fires = List.<Instant>of();
+            if (state == Trigger.TriggerState.NORMAL || state == Trigger.TriggerState.BLOCKED) {
+                final var calendarName = trigger.getCalendarName();
+                if (calendarName != null && !calendars.containsKey(calendarName)) {
+                    calendars.put(calendarName, scheduler.getCalendar(calendarName));
+                }
+                final var first = trigger.getFireTimeAfter(Date.from(start.minusMillis(1)));
+                fires = fireTimes(trigger, calendarName == null ? null : calendars.get(calendarName), first, end,
+                        MAX_PLANNED_FIRE_TIMES + 1);
+            }
+            final var more = fires.size() > MAX_PLANNED_FIRE_TIMES;
+            result.add(new PlannedTriggerFires(key.getGroup(), key.getName(), trigger.getJobKey().getGroup(),
+                    trigger.getJobKey().getName(), state.name(), more ? fires.subList(0, MAX_PLANNED_FIRE_TIMES) : fires,
+                    more, trigger.getFinalFireTime() == null ? null : trigger.getFinalFireTime().toInstant()));
+        }
+        result.sort(Comparator.comparing(PlannedTriggerFires::getJobGroup, String.CASE_INSENSITIVE_ORDER)
+                .thenComparing(PlannedTriggerFires::getJobName, String.CASE_INSENSITIVE_ORDER)
+                .thenComparing(PlannedTriggerFires::getTriggerName, String.CASE_INSENSITIVE_ORDER));
+        return new ResponseEntity<>(result, OK);
+    }
+
+    /**
+     * Returns the fire times of a trigger from {@code first} on, skipping those its calendar excludes: at most
+     * {@code max} of them, and only those before {@code end} ({@code null}: no end). The bound on the times checked
+     * keeps a calendar that excludes everything from looping.
+     */
+    private static List<Instant> fireTimes(final Trigger trigger, final Calendar calendar, final Date first,
+                                           final Instant end, final int max) {
         final var result = new ArrayList<Instant>();
-        var next = trigger.getNextFireTime();
-        // a calendar may exclude many fire times in a row; the bound keeps an all-excluding calendar from looping
-        for (var checked = 0; next != null && result.size() < count && checked < MAX_FIRE_TIMES_CHECKED; checked++) {
+        var next = first;
+        for (var checked = 0; next != null && (end == null || next.toInstant().isBefore(end))
+                && result.size() < max && checked < MAX_FIRE_TIMES_CHECKED; checked++) {
             if (calendar == null || calendar.isTimeIncluded(next.getTime())) {
                 result.add(next.toInstant());
             }
             next = trigger.getFireTimeAfter(next);
         }
-        return new ResponseEntity<>(result, OK);
+        return result;
     }
 
     /**
@@ -521,27 +586,22 @@ public class SchedulerRestController {
     @RequestMapping(value = METRICS_URI, method = GET)
     @Operation(summary = "Returns quartz scheduler metrics", method = "GET")
     public ResponseEntity<Map<String, ?>> getMetrics() throws SchedulerException {
-        final var meters = meterRegistry.getMeters();
-        final var jobList = Lists.<String>newArrayList();
-        for (final var meter : meters) {
-            final var meterKey = meter.getId().getName();
-            if (meterKey.startsWith(METRIC_PREFIX_WITH_DOT)) {
-                final var groupAndName = meterKey
-                        .replace(Job.METRIC_PREFIX + ".", "")
-                        .replace(".success", "")
-                        .replace(".duration", "")
-                        .replace(".failure", "");
+        final var jobList = new ArrayList<String>();
+        final var jobMeters = new ArrayList<Meter>();
+        for (final var meter : meterRegistry.getMeters()) {
+            jobOfMeter(meter).ifPresent(groupAndName -> {
+                jobMeters.add(meter);
                 if (!jobList.contains(groupAndName)) {
                     jobList.add(groupAndName);
                 }
-            }
+            });
         }
         final Map<String, ?> map = Map.of(
                 "instanceId", scheduler.getSchedulerInstanceId(),
                 "clustered", scheduler.getMetaData().isJobStoreClustered(),
                 "jobList", jobList,
-                "meters", onlyExecutionRelatedMetrics(meterRegistry.getMeters(), false),
-                "timers", onlyExecutionRelatedMetrics(meterRegistry.getMeters(), true)
+                "meters", onlyExecutionRelatedMetrics(jobMeters, false),
+                "timers", onlyExecutionRelatedMetrics(jobMeters, true)
         );
         return new ResponseEntity<>(map, OK);
     }
@@ -561,16 +621,9 @@ public class SchedulerRestController {
         return new ResponseEntity<>(result, OK);
     }
 
-    private Map<String, ?> onlyExecutionRelatedMetrics(final List<Meter> meterList, final boolean timersOnly) {
-        return meterList.stream()
-                .filter(meter -> {
-                    if (timersOnly) {
-                        return meter instanceof Timer;
-                    } else {
-                        return true;
-                    }
-                })
-                .filter(meter -> meter.getId().getName().startsWith(METRIC_PREFIX_WITH_DOT))
+    private Map<String, ?> onlyExecutionRelatedMetrics(final List<Meter> jobMeters, final boolean timersOnly) {
+        return jobMeters.stream()
+                .filter(meter -> !timersOnly || meter instanceof Timer)
                 .collect(Collectors.toMap(meter -> meter.getId().getName(), meter -> {
                     if (timersOnly) {
                         return new double[]{
@@ -580,7 +633,27 @@ public class SchedulerRestController {
                     } else {
                         return meter.measure().iterator().next().getValue();
                     }
-                }));
+                }, (first, second) -> first));
+    }
+
+    /**
+     * Returns "group.job" of a meter that {@link Job} registers for its runs: an untagged counter named
+     * {@code jobs.<group>.<job>.success} or {@code .failure}, or an untagged timer named {@code jobs.<group>.<job>.duration}.
+     * Any other meter under {@code jobs.} (the trigger state gauge, or a host's own meter) is not a job meter.
+     */
+    private static Optional<String> jobOfMeter(final Meter meter) {
+        final var name = meter.getId().getName();
+        if (!name.startsWith(METRIC_PREFIX_WITH_DOT) || !meter.getId().getTags().isEmpty()) {
+            return Optional.empty();
+        }
+        for (final var type : JobMetricTypeEnum.values()) {
+            final var suffix = type.getMetricSuffix();
+            final var expectedKind = type == JobMetricTypeEnum.DURATION ? meter instanceof Timer : meter instanceof Counter;
+            if (expectedKind && name.endsWith(suffix) && name.length() > METRIC_PREFIX_WITH_DOT.length() + suffix.length()) {
+                return Optional.of(name.substring(METRIC_PREFIX_WITH_DOT.length(), name.length() - suffix.length()));
+            }
+        }
+        return Optional.empty();
     }
 
     @RequestMapping(value = CREATE_URI, method = PUT)
