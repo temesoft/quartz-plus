@@ -26,6 +26,13 @@ public enum JobMetricTypeEnum {
         return Job.METRIC_PREFIX +
                 DOT + groupName +
                 DOT + jobName +
-                DOT + name().toLowerCase(Locale.getDefault());
+                getMetricSuffix();
+    }
+
+    /**
+     * Returns the end of the metric names of this type, such as {@code .success}.
+     */
+    public String getMetricSuffix() {
+        return DOT + name().toLowerCase(Locale.getDefault());
     }
 }

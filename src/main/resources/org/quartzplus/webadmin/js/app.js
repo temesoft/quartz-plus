@@ -12,6 +12,7 @@ import {LogDetailsPage} from './pages/log-details.js';
 import {LogsPage} from './pages/logs.js';
 import {MetricsPage} from './pages/metrics.js';
 import {NodesPage} from './pages/nodes.js';
+import {SchedulePage} from './pages/schedule.js';
 import {SchedulerPage} from './pages/scheduler.js';
 import {TriggerDetailsPage} from './pages/trigger-details.js';
 import {TriggersPage} from './pages/triggers.js';
@@ -23,6 +24,7 @@ const NAVIGATION = [
     {path: '/scheduler', icon: 'info', label: 'Scheduler info'},
     {path: '/configuration', icon: 'sliders-horizontal', label: 'Configuration'},
     {path: '/triggers', icon: 'clock', label: 'Triggers', also: '/trigger/'},
+    {path: '/schedule', icon: 'calendar-clock', label: 'Schedule'},
     {path: '/jobs', icon: 'package', label: 'Job classes'},
     {path: '/logs', icon: 'scroll-text', label: 'Execution logs', also: '/log/'},
     {path: '/nodes', icon: 'server', label: 'Cluster nodes', clusteredOnly: true},
@@ -35,6 +37,7 @@ const ROUTES = [
     {path: '/configuration', page: ConfigurationPage},
     {path: '/triggers', page: TriggersPage},
     {path: '/trigger/:groupName/:triggerName', page: TriggerDetailsPage},
+    {path: '/schedule', page: SchedulePage},
     {path: '/jobs', page: JobsPage},
     {path: '/logs', page: LogsPage},
     {path: '/log/:id', page: LogDetailsPage},

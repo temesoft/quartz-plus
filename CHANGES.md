@@ -1,5 +1,11 @@
 # Changes
 
+### Version 1.0.7 (2026-12-07)
+- Web admin Instance metrics page (and `GET {api-uri}/metrics`) failed with "Duplicate key jobs.triggers" since 1.0.6: only the meters a job registers for its runs (untagged counters `jobs.<group>.<job>.success|failure`, untagged timer `jobs.<group>.<job>.duration`) are listed now; the `jobs.triggers` gauge and a host's own `jobs.*` meters are left out
+- Group and job names on the Instance metrics page are cut from the meter name at its ends only (a job named `sync.success.mail` was listed as `sync.mail`); new `JobMetricTypeEnum.getMetricSuffix()`
+- New API call `GET {api-uri}/schedule?from=..&to=..`: the planned fire times of every trigger in the range (default: the next hour, at most 31 days), skipping times its calendar excludes, at most 100 per trigger (`more` says there are more), with the trigger's state and final fire time; none for a paused, `ERROR` or complete trigger
+- Web admin: new Schedule page, one row per trigger, with the runs of the last 1, 6 or 24 hours, a line at now and the fires planned for as many hours ahead (a striped band for a trigger with more than 100); paused and `ERROR` triggers are greyed, "Run now" runs get a row per job; a click opens the run's log or the trigger. The Dashboard "Next to fire" card links to it
+
 ### Version 1.0.6 (2026-11-28)
 - **Actuator endpoint id changed from `quartz-plus` to `quartzplus`**: the path is now `/actuator/quartzplus` and the exposure name `quartzplus` (Spring Boot warned that `quartz-plus` is not a valid endpoint id); to keep the old path, set `management.endpoints.web.path-mapping.quartzplus=quartz-plus`
 - Flyway scripts no longer drop the tables they create: on an empty database they logged a warning per table, and on a schema that already had Quartz tables but no quartz-plus history they silently replaced them; such a start now fails with "table already exists"

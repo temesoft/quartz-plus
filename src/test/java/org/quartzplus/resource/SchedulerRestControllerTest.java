@@ -1,6 +1,8 @@
 package org.quartzplus.resource;
 
 import com.google.common.collect.Maps;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -15,12 +17,14 @@ import org.quartz.TriggerBuilder;
 import org.quartz.TriggerKey;
 import org.quartz.impl.triggers.SimpleTriggerImpl;
 import org.quartzplus.Job;
+import org.quartzplus.JobMetricTypeEnum;
 import org.quartzplus.SimpleTriggerable;
 import org.quartzplus.annotation.JobSpec;
 import org.quartzplus.annotation.SimpleTriggerSpec;
 import org.quartzplus.annotation.TriggerSpec;
 import org.quartzplus.annotation.TriggerState;
 import org.quartzplus.configuration.QuartzPlusAutoConfiguration;
+import org.quartzplus.configuration.QuartzPlusCommonConfiguration;
 import org.quartzplus.configuration.QuartzPlusFlywayConfiguration;
 import org.quartzplus.domain.JobExecutionLog;
 import org.quartzplus.service.JobExecutionLogService;
@@ -58,6 +62,7 @@ import java.util.Date;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.awaitility.Awaitility.await;
 import static org.springframework.http.HttpStatus.ACCEPTED;
 import static org.springframework.http.HttpStatus.BAD_REQUEST;
 import static org.springframework.http.HttpStatus.NOT_FOUND;
@@ -340,10 +345,36 @@ class SchedulerRestControllerTest {
     }
 
     @Test
-    void testGetMetrics() {
-        assertThat(restTemplate.getForObject(URL_PREFIX + port + SCHEDULER_URI + "/metrics", Map.class))
-                .isNotNull()
-                .isNotEmpty();
+    void testGetMetricsListsJobMetersOnly() {
+        final var meterRegistry = appContext.getBean(MeterRegistry.class);
+        Gauge.builder("jobs.host.queue", () -> 1).tag("queue", "a").register(meterRegistry);
+        Gauge.builder("jobs.host.queue", () -> 2).tag("queue", "b").register(meterRegistry);
+        final var testJob = GROUP_NAME + "." + TEST_JOB_NAME;
+        await().atMost(Duration.ofSeconds(15))
+                .until(() -> meterRegistry.find(Job.METRIC_PREFIX + "." + testJob + ".success").counter() != null);
+
+        final var response = restTemplate.getForEntity(URL_PREFIX + port + SCHEDULER_URI + "/metrics", Map.class);
+
+        assertThat(meterRegistry.find(QuartzPlusCommonConfiguration.TRIGGER_STATE_GAUGE).gauges()).hasSize(5);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        final var body = (Map<String, Object>) response.getBody();
+        assertThat((List<String>) body.get("jobList")).contains(testJob).doesNotContain("triggers", "host.queue");
+        assertThat((Map<String, Object>) body.get("meters"))
+                .containsKeys("jobs." + testJob + ".success", "jobs." + testJob + ".duration")
+                .doesNotContainKeys(QuartzPlusCommonConfiguration.TRIGGER_STATE_GAUGE, "jobs.host.queue");
+        assertThat((Map<String, Object>) body.get("timers"))
+                .containsKey("jobs." + testJob + ".duration")
+                .doesNotContainKey("jobs." + testJob + ".success");
+    }
+
+    @Test
+    void testGetMetricsCutsGroupAndJobNameAtTheEndsOnly() {
+        final var meterRegistry = appContext.getBean(MeterRegistry.class);
+        meterRegistry.counter(JobMetricTypeEnum.SUCCESS.getMetricName("MetricsGroup", "sync.success.mail")).increment();
+
+        final var body = restTemplate.getForObject(URL_PREFIX + port + SCHEDULER_URI + "/metrics", Map.class);
+
+        assertThat((List<String>) body.get("jobList")).contains("MetricsGroup.sync.success.mail").doesNotContain("MetricsGroup.sync.mail");
     }
 
     @Test
@@ -603,6 +634,66 @@ class SchedulerRestControllerTest {
             assertThat(response.getStatusCode()).as(query).isEqualTo(BAD_REQUEST);
             assertThat(response.getBody()).as(query).containsKey("message");
         }
+    }
+
+    @Test
+    void testScheduleListsPlannedFiresOfEveryTriggerInTheWindow() {
+        final var from = Instant.now().plus(Duration.ofMinutes(1));
+
+        final var schedule = (List<Map<String, Object>>) restTemplate.getForObject(URL_PREFIX + port + SCHEDULER_URI
+                + "/schedule?from=" + from + "&to=" + from.plusSeconds(35), List.class);
+
+        final var testTrigger = scheduleOf(schedule, TEST_JOB_TRIGGER);
+        assertThat(testTrigger).containsEntry("triggerGroup", GROUP_NAME).containsEntry("jobGroup", GROUP_NAME)
+                .containsEntry("jobName", TEST_JOB_NAME).containsEntry("state", "NORMAL").containsEntry("more", false);
+        final var times = ((List<String>) testTrigger.get("fireTimes")).stream().map(Instant::parse).toList();
+        assertThat(times).hasSizeBetween(3, 4).allMatch(time -> !time.isBefore(from) && time.isBefore(from.plusSeconds(35)));
+        assertThat(Duration.between(times.get(0), times.get(1))).isEqualTo(Duration.ofSeconds(10));
+        assertThat(scheduleOf(schedule, TEST_JOB_TRIGGER_REMOVABLE)).isNotNull();
+    }
+
+    @Test
+    void testScheduleListsAtMostOneHundredFiresOfATrigger() {
+        final var schedule = (List<Map<String, Object>>) restTemplate.getForObject(URL_PREFIX + port + SCHEDULER_URI
+                + "/schedule?to=" + Instant.now().plus(Duration.ofHours(1)), List.class);
+
+        final var testTrigger = scheduleOf(schedule, TEST_JOB_TRIGGER);
+        assertThat((List<String>) testTrigger.get("fireTimes")).hasSize(100);
+        assertThat(testTrigger).containsEntry("more", true).containsEntry("finalFireTime", null);
+    }
+
+    @Test
+    void testScheduleListsNoFiresOfAPausedTrigger() throws SchedulerException {
+        final var jobKey = new JobKey("SchedulePausedJob", "ScheduleTestGroup");
+        final var triggerKey = new TriggerKey("SchedulePausedTrigger", "ScheduleTestGroup");
+        scheduler.scheduleJob(JobBuilder.newJob(TestJob2.class).withIdentity(jobKey).build(),
+                TriggerBuilder.newTrigger().withIdentity(triggerKey).startAt(Date.from(Instant.now().plus(Duration.ofMinutes(5))))
+                        .withSchedule(org.quartz.SimpleScheduleBuilder.repeatSecondlyForever(30)).build());
+        scheduler.pauseTrigger(triggerKey);
+        try {
+            final var schedule = (List<Map<String, Object>>) restTemplate.getForObject(URL_PREFIX + port + SCHEDULER_URI
+                    + "/schedule?to=" + Instant.now().plus(Duration.ofHours(1)), List.class);
+
+            assertThat(scheduleOf(schedule, "SchedulePausedTrigger")).containsEntry("state", "PAUSED")
+                    .containsEntry("fireTimes", List.of()).containsEntry("more", false);
+        } finally {
+            scheduler.deleteJob(jobKey);
+        }
+    }
+
+    @Test
+    void testScheduleRefusesBadRanges() {
+        final var now = Instant.now();
+        for (final var query : List.of("from=" + now + "&to=" + now, "from=" + now + "&to=" + now.minusSeconds(1),
+                "from=" + now + "&to=" + now.plus(Duration.ofDays(32)))) {
+            final var response = restTemplate.getForEntity(URL_PREFIX + port + SCHEDULER_URI + "/schedule?" + query, Map.class);
+            assertThat(response.getStatusCode()).as(query).isEqualTo(BAD_REQUEST);
+            assertThat(response.getBody()).as(query).containsKey("message");
+        }
+    }
+
+    private static Map<String, Object> scheduleOf(final List<Map<String, Object>> schedule, final String triggerName) {
+        return schedule.stream().filter(entry -> triggerName.equals(entry.get("triggerName"))).findFirst().orElse(null);
     }
 
     @Test

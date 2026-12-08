@@ -160,7 +160,8 @@ export function DashboardPage() {
         <//>
         <${Card} title="Next to fire" icon="calendar-clock">
             ${triggers.data ? html`<${NextFires} triggers=${triggers.data}/>` : html`<${Pending} error=${triggers.error}/>`}
-            <div class="card-links"><a href="#/triggers"><${Icon} name="clock"/>All triggers</a></div>
+            <div class="card-links"><a href="#/triggers"><${Icon} name="clock"/>All triggers</a>
+                <a href="#/schedule"><${Icon} name="calendar-clock"/>Schedule</a></div>
         <//>
     </div>`;
 }
